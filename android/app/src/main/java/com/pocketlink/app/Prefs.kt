@@ -121,6 +121,42 @@ object Prefs {
     var relayToken: String
         get() = SecretStore.read(sp.getString("relay_token", "") ?: "") ?: ""
         set(v) = sp.edit().putString("relay_token", SecretStore.protect(v)).apply()
+    var relayOnly:Boolean
+        get()=sp.getBoolean("relay_only",false)
+        set(value)=sp.edit().putBoolean("relay_only",value).apply()
+    fun setRelay(url:String,room:String,token:String,enabled:Boolean,only:Boolean=relayOnly){
+        sp.edit().putString("relay_url",url).putString("relay_room",room).putString("relay_token",SecretStore.protect(token)).putBoolean("use_relay",enabled).putBoolean("relay_only",only).apply()
+    }
+
+    data class PcRelay(val url:String="",val room:String="",val token:String="",val enabled:Boolean=false,val only:Boolean=false)
+    private fun relayPrefix(fingerprint:String):String {
+        require(fingerprint.matches(Regex("[a-fA-F0-9]{64}"))){"Нужен сертификат сопряжённого ПК"}
+        return "relay_pc_"+fingerprint.lowercase()+"_"
+    }
+    /** Legacy global settings migrate once, only to the last already-paired PC. */
+    @Synchronized fun relayFor(fingerprint:String):PcRelay {
+        val prefix=relayPrefix(fingerprint)
+        if(!sp.contains("relay_legacy_owner")){
+            val owner=lastPc()?.takeIf{it.key!=null&&it.fingerprint.matches(Regex("[a-fA-F0-9]{64}"))}?.fingerprint?.lowercase()?:""
+            check(sp.edit().putString("relay_legacy_owner",owner).commit()){"Не удалось сохранить привязку посредника"}
+        }
+        if(!sp.contains(prefix+"present")&&sp.getString("relay_legacy_owner","")==fingerprint.lowercase()){
+            // Copy encrypted bytes; neither keys nor pairing records are rewritten by migration.
+            check(sp.edit().putString(prefix+"url",relayUrl).putString(prefix+"room",relayRoom)
+                .putString(prefix+"token",sp.getString("relay_token","")?:"")
+                .putBoolean(prefix+"enabled",useRelay).putBoolean(prefix+"only",relayOnly).putBoolean(prefix+"present",true).commit()){"Не удалось перенести параметры посредника"}
+        }
+        return PcRelay(sp.getString(prefix+"url","")?:"",sp.getString(prefix+"room","")?:"",
+            SecretStore.read(sp.getString(prefix+"token","")?:"")?:"",sp.getBoolean(prefix+"enabled",false),sp.getBoolean(prefix+"only",false))
+    }
+    @Synchronized fun setRelayFor(fingerprint:String,value:PcRelay){
+        val prefix=relayPrefix(fingerprint)
+        require(value.url.length<=512&&value.room.length<=64&&value.token.length<=128)
+        if(value.enabled)RelayConfiguration.validate(value.url,value.room,value.token)
+        val encrypted=SecretStore.protect(value.token)
+        check(sp.edit().putString(prefix+"url",value.url).putString(prefix+"room",value.room).putString(prefix+"token",encrypted)
+            .putBoolean(prefix+"enabled",value.enabled).putBoolean(prefix+"only",value.only).putBoolean(prefix+"present",true).commit()){"Не удалось сохранить параметры посредника"}
+    }
 
     var pointerSensitivity: Float
         get() = sp.getFloat("pointer_sensitivity", 1f).coerceIn(0.25f, 3f)
@@ -139,8 +175,8 @@ object Prefs {
         set(v) = sp.edit().putInt("screen_quality", v.coerceIn(30, 90)).apply()
 
     var screenFps: Int
-        get() = sp.getInt("screen_fps", 12).coerceIn(1, 20)
-        set(v) = sp.edit().putInt("screen_fps", v.coerceIn(1, 20)).apply()
+        get() = sp.getInt("screen_fps", 12).coerceIn(1, 30)
+        set(v) = sp.edit().putInt("screen_fps", v.coerceIn(1, 30)).apply()
 
     var screenMonitor: Int
         get() = sp.getInt("screen_monitor", 0)

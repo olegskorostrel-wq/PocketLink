@@ -41,9 +41,40 @@ class QaRunner : Instrumentation() {
         while(System.nanoTime()<end) { val msg=messages.poll(1,TimeUnit.SECONDS) ?: continue; received.add(msg.optString("t")); if(msg.optString("t")==reply) return msg }
         throw AssertionError("No response to $type; received types: $received")
     }
-    private fun shot(name: String) { uiAutomation.takeScreenshot()?.let { bitmap -> File(folder,"$name.png").outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it) }; bitmap.recycle() } }
+    private fun shot(name: String) { waitForIdleSync();Thread.sleep(500);uiAutomation.takeScreenshot()?.let { bitmap -> File(folder,"$name.png").outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it) }; bitmap.recycle() } }
     private fun textViews(view: View): List<TextView> = (if(view is TextView) listOf(view) else emptyList()) + (if(view is ViewGroup) (0 until view.childCount).flatMap { textViews(view.getChildAt(it)) } else emptyList())
     override fun onStart() {
+        if(options.getString("microphoneUi")=="true"){MicrophoneUiQa.run(this,options);return}
+        if(options.getString("desktopDisconnect")=="true"){DesktopDisconnectQa.run(this,options);return}
+        if(options.getString("cableSignal")=="true"){CableSignalQa.run(this,options);return}
+        if(options.getString("streamingVisual")=="true"){StreamingVisualQa.run(this);return}
+        if(options.getString("microphoneSender")=="true"){MicrophoneSenderQa.run(this);return}
+        if(options.getString("powerTimer")=="true"){PowerTimerQa.run(this,options);return}
+        if(options.getString("scenarioTransfer")=="true"){ScenarioTransferQa.run(this,options);return}
+        if(options.getString("wakeHelper")=="true"){WakeHelperQa.run(this,options);return}
+        if(options.getString("youtubeQueue")=="true"){YouTubeQueueQa.run(this,options);return}
+        if(options.getString("updateNotice")=="true"){UpdateNoticeQa.run(this,options);return}
+        if(options.getString("mirrorHelp")=="true"){MirrorHelpQa.run(this,options);return}
+        if(options.getString("physicalFixes")=="true"){PhysicalFixesQa.run(this,options);return}
+        if(options.getString("clearWssFixture")=="true"){
+            Hub.init(targetContext)
+            // Remove only this test's retired local endpoint; never arbitrary user relay settings.
+            Prefs.pcByHost("127.0.0.1")?.let{pc->val relay=Prefs.relayFor(pc.fingerprint);if(relay.url=="wss://localhost:48832")Prefs.setRelayFor(pc.fingerprint,relay.copy(enabled=false,only=false))}
+            if(Prefs.relayUrl=="wss://localhost:48832")Prefs.setRelay(Prefs.relayUrl,Prefs.relayRoom,Prefs.relayToken,false,false)
+            finish(Activity.RESULT_OK,Bundle().apply{putString("stream","PASS retired local WSS QA fixture disabled; pairing untouched")});return
+        }
+        if(options.getString("wss")=="true"){WssQa.run(this,options);return}
+        if(options.getString("profiles")=="true"){ProfileQa.run(this);return}
+        if(options.getString("audioScenarios")=="true"){AudioScenarioQa.run(this);return}
+        if(options.getString("apps")=="true"){AppListQa.run(this);return}
+        if(options.getString("schedule")=="true"){ScheduleQa.run(this,options);return}
+        if(options.getString("relay")=="true"){RelayQa.run(this);return}
+        if(options.getString("upgradeFixture")=="true"){UpgradeQa.run(this,options);return}
+        if(options.getString("setup")=="true"){SetupQa.run(this,options);return}
+        if(options.getString("automation")=="true"){AutomationQa.run(this,options);return}
+        if(options.getString("ux")=="true"){UxQa.run(this,options);return}
+        if(options.getString("modules")=="true"){ModulesQa.run(this);return}
+        if(options.getString("nearby")=="true"){NearbyQa.run(this,options);return}
         folder=File(targetContext.getExternalFilesDir(null),"qa").apply { mkdirs() }
         try {
             act=startActivitySync(Intent(targetContext,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
@@ -54,9 +85,21 @@ class QaRunner : Instrumentation() {
             }
             test("TLS pairing with isolated Windows host") {
                 val pin=options.getString("pairing") ?: throw AssertionError("Missing test pairing")
-                ui { Hub.connect("127.0.0.1",pin) }; waitFor("online",25) { Hub.state==Hub.State.ONLINE }; waitFor("paired key saved") { Prefs.lastPc()?.key!=null }
+                ui { Hub.connect("127.0.0.1",if(Prefs.pcByHost("127.0.0.1")?.key!=null)null else pin) }; waitFor("online",25) { Hub.state==Hub.State.ONLINE }; waitFor("paired key saved") { Prefs.lastPc()?.key!=null }
             }
             val pages=listOf<Pair<String,(MainActivity)->Page>>("Home" to { HomePage(it) },"Remote" to { RemotePage(it) },"PC" to { ToolsPage(it) },"Screen" to { ScreenPage(it) },"Settings" to { DevicePage(it) },"Files" to { FilesPage(it) },"YouTube" to { YouTubePage(it) },"Mixer" to { MixerPage(it) },"Windows" to { DesktopPage(it) },"Webcam" to { WebcamPage(it) },"Bluetooth" to { BluetoothPage(it) },"Microphone" to { MicrophonePage(it) },"Shortcuts" to { ShortcutCatalogPage(it,{ emptyList() },{}) },"Updates" to { UpdatesPage(it) })
+            test("macro cancellation removes pending steps when leaving screen") {
+                lateinit var page:MacroPage
+                ui {
+                    page=MacroPage(act);act.openUtility(page)
+                    MacroPage::class.java.getDeclaredField("connectedPc").apply{isAccessible=true}.set(page,Hub.pcHost)
+                    MacroPage::class.java.getDeclaredField("running").apply{isAccessible=true}.setBoolean(page,true)
+                    MacroPage::class.java.getDeclaredMethod("runStep",List::class.java,Int::class.javaPrimitiveType).apply{isAccessible=true}.invoke(page,MacroSyntax.parse("wait 2000\nctrl + c"),0)
+                    page.onHide()
+                    check(!MacroPage::class.java.getDeclaredField("running").apply{isAccessible=true}.getBoolean(page),"Macro stopped")
+                    check(MacroPage::class.java.getDeclaredField("next").apply{isAccessible=true}.get(page)==null,"Delayed step removed")
+                }
+            }
             for((name,factory)in pages) test("page $name renders online") {
                 lateinit var page:Page
                 ui { page=factory(act); act.openUtility(page) }; waitForIdleSync(); Thread.sleep(500)
@@ -68,6 +111,7 @@ class QaRunner : Instrumentation() {
             test("installed applications respond") { request("apps.get","apps.list") }
             test("process list responds") { request("proc.get","proc.list") }
             test("audio mixer responds") { request("mixer.get","mixer.list") }
+            test("scrcpy status responds without launching ADB or capture") { val r=request("mirror.status","mirror.state"); check(r.optBoolean("statusOnly") && r.has("message"),"Read-only mirror status") }
             test("microphone devices enumerate without disconnect") { val r=request("microphone.devices","microphone.devices"); check(!r.has("message"),r.optString("message")); check(Hub.state==Hub.State.ONLINE,"Connection stays online") }
             test("file roots respond") { val r=request("fs.list","fs.list"); check(!r.has("error"),r.optString("error")) }
             test("monitor list responds") { request("screen.monitors","screen.monitors") }
@@ -105,6 +149,9 @@ class QaRunner : Instrumentation() {
                 ui { textViews(page.root).first { it.text.toString()=="Использовать как веб-камеру" }.performClick() }
                 waitFor("camera service starts",15) { PhoneCameraService.active }
                 Thread.sleep(3500); check(Hub.state==Hub.State.ONLINE,"Capture keeps encrypted connection")
+                val before=request("qa.camera.stats","qa.camera.stats").getLong("frames");val started=android.os.SystemClock.elapsedRealtime();Thread.sleep(5000);val after=request("qa.camera.stats","qa.camera.stats");val elapsed=android.os.SystemClock.elapsedRealtime()-started
+                check(after.getLong("frames")>before,"Actual Windows receiver must get camera frames")
+                File(folder,"camera-receiver-metrics.txt").writeText("Synthetic emulator Camera2 to isolated TLS receiver: "+(after.getLong("frames")-before)+" frames / "+elapsed+" ms; "+after.optInt("width")+"x"+after.optInt("height")+". Not physical iQOO FPS.")
                 if(options.getString("cameraHold")=="true") { sendStatus(0,Bundle().apply { putString("stream","CAMERA_READY_FOR_WINDOWS_READER\n") });Thread.sleep(25000) }
                 shot("camera-capture")
                 ui { textViews(page.root).first { it.text.toString()=="Остановить веб-камеру" }.performClick() }
@@ -113,6 +160,13 @@ class QaRunner : Instrumentation() {
             test("screen stream frames and landscape") {
                 lateinit var page:ScreenPage
                 ui { page=ScreenPage(act); act.openUtility(page) }; waitForIdleSync()
+                if(options.getString("highFps")=="true"){
+                    ui{page.openSettings()};waitForIdleSync()
+                    fun clickSetting(text:String){val nodes=uiAutomation.rootInActiveWindow.findAccessibilityNodeInfosByText(text);check(nodes.first{it.text?.toString()==text}.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK),"Settings action");waitForIdleSync()}
+                    clickSetting("Качество трансляции");shot("screen-settings-30fps")
+                    clickSetting("Плавность · 1280, до 30 кадров/с");clickSetting("Готово")
+                    check(Prefs.screenFps==30&&Prefs.screenWidth==1280,"30FPS preset persists and reaches stream settings")
+                }
                 ui { textViews(page.root).first { it.text.toString()=="Старт" }.performClick() }
                 waitFor("screen frames",20) { frames>=2 }
                 ui { act.requestedOrientation=android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }

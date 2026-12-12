@@ -9,7 +9,11 @@ import org.json.JSONObject
 /** Вкладка «ПК»: команды, программы, процессы, питание, включение по сети. */
 class ToolsPage(act: MainActivity) : Page(act) {
     fun openSection(index: Int) { setMode(index.coerceIn(0, 3)) }
-    private val seg = Segmented(act, listOf("Команды", "Программы", "Процессы", "Питание")) { setMode(it) }
+    val moduleId:String? get()=if(mode in 1..2)"apps"else null
+    private fun availableSections()=(0..3).filter{it !in 1..2||Modules.enabled(act,"apps")&&(Hub.state!=Hub.State.ONLINE||Hub.remoteModuleEnabled("apps"))}
+    private var sections=availableSections()
+    private fun segments()=Segmented(act, sections.map{listOf("Команды","Программы","Процессы","Питание")[it]}) { setMode(sections[it]) }
+    private var seg = segments()
     private val body = android.widget.FrameLayout(act)
     private val views = List(4) { vbox(act) }
     private var mode = 0
@@ -22,10 +26,6 @@ class ToolsPage(act: MainActivity) : Page(act) {
     private val shortcuts = ShortcutPanel(act) { renderCommands() }
 
     override val root: View = vbox(act).also { r ->
-        val shortcutsRow = hbox(act)
-        shortcutsRow.addView(btn(act, "Файлы") { act.openUtility(FilesPage(act)) }, lp(0, weight = 1f, r = 8, ctx = act))
-        shortcutsRow.addView(btn(act, "Окна и состояние") { act.openUtility(DesktopPage(act)) }, lp(0, weight = 1f))
-        r.addView(shortcutsRow, lp(l = 12, t = 8, r = 12, ctx = act))
         r.addView(seg.view, lp(l = 12, t = 4, r = 12, b = 6, ctx = act))
         for (v in views) body.addView(ScrollView(act).apply { isFillViewport = true; addView(v) })
         r.addView(body, lp(h = 0, weight = 1f, l = 12, r = 12, ctx = act))
@@ -33,8 +33,9 @@ class ToolsPage(act: MainActivity) : Page(act) {
     }
 
     private fun setMode(i: Int) {
+        if(i in 1..2&&!Modules.allow(act,"apps"))return
         mode = i
-        seg.select(i)
+        seg.select(sections.indexOf(i).coerceAtLeast(0))
         for (c in 0 until body.childCount) body.getChildAt(c).visibility = if (c == i) View.VISIBLE else View.GONE
         render()
     }
@@ -73,6 +74,7 @@ class ToolsPage(act: MainActivity) : Page(act) {
         val v = views[0]
         v.removeAllViews()
         shortcuts.render(v)
+        if(Modules.enabled(act,"automation"))v.addView(btn(act,"Мои макросы · последовательности",3){act.openUtility(MacroPage(act))},lp(t=8,ctx=act))
         v.addView(sectionTitle(act, "Инструменты"))
         val tools = card(act, 4)
         tools.addView(actionRow(act, "YouTube", "Поиск и управление видео") { act.openUtility(YouTubePage(act)) })
@@ -164,6 +166,8 @@ class ToolsPage(act: MainActivity) : Page(act) {
             if (p == null) Hub.toast("Сначала подключись к ПК один раз") else Hub.wake(p)
         })
         v.addView(muted(act, if (pc != null) "ПК: ${pc.name}. В BIOS/сетевой карте должно быть включено пробуждение по сети." else "ПК ещё не запомнен.", 12f).apply { setPadding(act.dp(4), act.dp(6), 0, 0) })
+        v.addView(btn(act,"Настроить сервер включения ПК",3){act.openUtility(WakeHelperPage(act))},lp(t=8,ctx=act))
+        v.addView(btn(act,"Таймер выключения ПК",3){act.openUtility(PowerTimerPage(act))},lp(t=8,ctx=act))
         if (Hub.state != Hub.State.ONLINE) return
         if (!Hub.can("power")) { v.addView(muted(act, "Управление питанием запрещено на ПК").apply { setPadding(0, act.dp(16), 0, 0) }); return }
         v.addView(sectionTitle(act, "Управление"))
@@ -187,7 +191,13 @@ class ToolsPage(act: MainActivity) : Page(act) {
         v.addView(btn(act, "Отменить выключение", 3) { Hub.send(JSONObject().put("t", "power").put("action", "abort").put("delay", 0)) }, lp(t = 8, ctx = act))
     }
 
-    override fun onShow() { appsLoaded = false; render() }
+    private fun refreshSections(){
+        val next=availableSections();if(next==sections)return
+        val container=root as android.widget.LinearLayout;container.removeView(seg.view);sections=next;seg=segments()
+        container.addView(seg.view,0,lp(l=12,t=4,r=12,b=6,ctx=act));if(mode !in sections)mode=0
+        seg.select(sections.indexOf(mode));for(c in 0 until body.childCount)body.getChildAt(c).visibility=if(c==mode)View.VISIBLE else View.GONE
+    }
+    override fun onShow() { appsLoaded = false;refreshSections();render() }
 
     override fun onHub(ev: String, data: Any?) {
         when (ev) {
@@ -205,7 +215,7 @@ class ToolsPage(act: MainActivity) : Page(act) {
                     }
                 }
             }
-            "config", "state" -> render()
+            "config", "state", "modules" -> {refreshSections();render()}
         }
     }
 }

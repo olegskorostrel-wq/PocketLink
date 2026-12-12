@@ -9,7 +9,7 @@ class WebcamPage(act: MainActivity) : Page(act) {
     private var awaiting = false
     private val status = muted(act, "Камера передаётся самим PocketLink через защищённое подключение. На ПК один раз нужен компонент виртуальной камеры; отладка Android не требуется.")
     override val hasSettings = true
-    private fun qualityLabel() = when(Prefs.cameraQuality) { "economy" -> "480p · до 10 кадров/с"; "quality" -> "1080p · до 30 кадров/с"; else -> "720p · до 15 кадров/с" }
+    private fun qualityLabel() = when(Prefs.cameraQuality) { "economy" -> "480p · до 10 кадров/с"; "quality" -> "1080p · до 30 кадров/с"; else -> "720p · до 30 кадров/с" }
     private val quality = muted(act, qualityLabel())
     override fun openSettings() {
         AlertDialog.Builder(act).setTitle("Настройки веб-камеры").setItems(arrayOf("Выбор камеры", "Качество: " + qualityLabel())) { _, item ->
@@ -18,7 +18,7 @@ class WebcamPage(act: MainActivity) : Page(act) {
                 if(PhoneCameraService.active) PhoneCameraService.start(act,facing)
             }.setNegativeButton("Отмена", null).show()
             else { val keys=listOf("economy","balanced","quality")
-                AlertDialog.Builder(act).setTitle("Качество камеры").setSingleChoiceItems(arrayOf("Экономный · 480p / 10 кадров/с","Сбалансированный · 720p / 15 кадров/с","Чёткий · 1080p / 30 кадров/с"),keys.indexOf(Prefs.cameraQuality).coerceAtLeast(0)) { dialog,index ->
+                AlertDialog.Builder(act).setTitle("Качество камеры").setSingleChoiceItems(arrayOf("Экономный · 480p / 10 кадров/с","Сбалансированный · 720p / 30 кадров/с","Чёткий · 1080p / 30 кадров/с"),keys.indexOf(Prefs.cameraQuality).coerceAtLeast(0)) { dialog,index ->
                     Prefs.cameraQuality=keys[index]; quality.text=qualityLabel();dialog.dismiss()
                     if(PhoneCameraService.active) PhoneCameraService.start(act,facing)
                 }.setNegativeButton("Отмена",null).show()

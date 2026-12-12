@@ -24,10 +24,10 @@ object FunctionSettings {
         val box = vbox(act, 14)
         box.addView(switchRow(act, "Касания управляют ПК", "Выключите для просмотра без случайных кликов", Prefs.screenControl) { Prefs.screenControl = it })
         box.addView(btn(act, "Качество трансляции") {
-            AlertDialog.Builder(act).setTitle("Качество экрана").setItems(arrayOf("Экономный · 1280", "Чёткий текст · 1920", "Максимум · 2560")) { _, index ->
-                Prefs.screenWidth = intArrayOf(1280, 1920, 2560)[index]
-                Prefs.screenQuality = intArrayOf(60, 80, 88)[index]
-                Prefs.screenFps = intArrayOf(8, 12, 15)[index]
+            AlertDialog.Builder(act).setTitle("Качество экрана").setItems(arrayOf("Экономный · 1280", "Чёткий текст · 1920", "Максимум · 2560", "Плавность · 1280, до 30 кадров/с")) { _, index ->
+                Prefs.screenWidth = intArrayOf(1280, 1920, 2560, 1280)[index]
+                Prefs.screenQuality = intArrayOf(60, 80, 88, 75)[index]
+                Prefs.screenFps = intArrayOf(8, 12, 15, 30)[index]
                 changed()
             }.show()
         })

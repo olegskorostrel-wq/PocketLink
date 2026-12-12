@@ -43,6 +43,8 @@ class DevicePage(act: MainActivity, private val destination: String = "") : Page
         if (destinationPending && destination in listOf("Подключить новый ПК", "Обмен с телефоном", "Пульт и экран", "Разрешения Android")) expanded.add(destination)
         body.removeAllViews()
         body.addView(pageHeading(act, "Настройки"))
+        body.addView(actionRow(act,"Модули и главная","Включение, порядок и карточки"){act.openUtility(ModulesPage(act))},lp(b=10,ctx=act))
+        body.addView(actionRow(act,"Первоначальная настройка","Повторить выбор возможностей"){SetupState.step(act,0);act.openUtility(SetupPage(act))},lp(b=10,ctx=act))
         // --- состояние ---
         val online = Hub.state == Hub.State.ONLINE
         val st = card(act, 16)
@@ -85,6 +87,7 @@ class DevicePage(act: MainActivity, private val destination: String = "") : Page
         body.addView(appearance)
         destinations["Оформление"] = appearance
         body.addView(actionRow(act, "Обновления PocketLink", "Проверка и установка новых версий") { act.openUtility(UpdatesPage(act)) }, lp(t = 8, ctx = act))
+        body.addView(actionRow(act,"Доступ через интернет","WSS-посредник и параметры подключения"){act.openUtility(RelaySettingsPage(act))},lp(t=8,ctx=act))
 
         // --- запомненные ПК ---
         val pcs = Prefs.pcs()
@@ -135,10 +138,10 @@ class DevicePage(act: MainActivity, private val destination: String = "") : Page
 
         // --- что делиться ---
         val s = card(act, 12)
-        s.addView(switchRow(act, "Уведомления", "Показывать на ПК, отвечать и закрывать оттуда", Prefs.shareNotifs) { Prefs.shareNotifs = it; if (it && Hub.state == Hub.State.ONLINE) NotifMirror.syncAll() })
-        s.addView(switchRow(act, "SMS", "Читать и отправлять с ПК", Prefs.shareSms) { Prefs.shareSms = it; resetFeatures() })
-        s.addView(switchRow(act, "Звонки", "Принимать, сбрасывать и набирать с ПК", Prefs.shareCalls) { Prefs.shareCalls = it; resetFeatures() })
-        s.addView(switchRow(act, "Фото и видео", "Просмотр и скачивание на ПК", Prefs.sharePhotos) { Prefs.sharePhotos = it })
+        if(Modules.enabled(act,"notifications"))s.addView(switchRow(act, "Уведомления", "Показывать на ПК, отвечать и закрывать оттуда", Prefs.shareNotifs) { Prefs.shareNotifs = it; if (it && Hub.state == Hub.State.ONLINE) NotifMirror.syncAll() })
+        if(Modules.enabled(act,"communications"))s.addView(switchRow(act, "SMS", "Читать и отправлять с ПК", Prefs.shareSms) { Prefs.shareSms = it; resetFeatures() })
+        if(Modules.enabled(act,"communications"))s.addView(switchRow(act, "Звонки", "Принимать, сбрасывать и набирать с ПК", Prefs.shareCalls) { Prefs.shareCalls = it; resetFeatures() })
+        if(Modules.enabled(act,"gallery"))s.addView(switchRow(act, "Фото и видео", "Просмотр и скачивание на ПК", Prefs.sharePhotos) { Prefs.sharePhotos = it })
         s.addView(switchRow(act, "Буфер обмена", "Слать на ПК само, пока приложение открыто", Prefs.clipAuto) { Prefs.clipAuto = it })
         s.addView(switchRow(act, "Автоподключение", "Держать связь с последним ПК в фоне и после перезагрузки", Prefs.autoConnect) { Prefs.autoConnect = it })
         body.addView(fold("Обмен с телефоном", s, false, "Уведомления, SMS, звонки, фото, буфер"), lp(t = 8, ctx = act))
@@ -166,12 +169,12 @@ class DevicePage(act: MainActivity, private val destination: String = "") : Page
             AlertDialog.Builder(act).setTitle("Тачпад").setView(box).setPositiveButton("Готово", null).show()
         }, lp(t = 8, ctx = act))
         controls.addView(actionRow(act, "Качество экрана ПК", "Чёткость и скорость трансляции") {
-            val options = arrayOf("Экономный · 1280 px, 8 кадров/с", "Чёткий текст · 1920 px, 12 кадров/с", "Максимальная детализация · 2560 px, 15 кадров/с")
+            val options = arrayOf("Экономный · 1280 px, 8 кадров/с", "Чёткий текст · 1920 px, 12 кадров/с", "Максимальная детализация · 2560 px, 15 кадров/с", "Плавность · 1280 px, до 30 кадров/с")
             AlertDialog.Builder(act).setTitle("Качество экрана")
                 .setItems(options) { _, index ->
-                    Prefs.screenWidth = intArrayOf(1280, 1920, 2560)[index]
-                    Prefs.screenQuality = intArrayOf(60, 80, 88)[index]
-                    Prefs.screenFps = intArrayOf(8, 12, 15)[index]
+                    Prefs.screenWidth = intArrayOf(1280, 1920, 2560, 1280)[index]
+                    Prefs.screenQuality = intArrayOf(60, 80, 88, 75)[index]
+                    Prefs.screenFps = intArrayOf(8, 12, 15, 30)[index]
                     Hub.toast("Применится при следующем запуске экрана")
                 }.show()
         }, lp(t = 8, ctx = act))
@@ -180,17 +183,17 @@ class DevicePage(act: MainActivity, private val destination: String = "") : Page
 
         // --- права ---
         val p = card(act, 12)
-        p.addView(permRow("Доступ к уведомлениям", Features.hasNotifAccess()) {
+        if(Modules.enabled(act,"notifications")||Automation.needsNotifications())p.addView(permRow("Доступ к уведомлениям", Features.hasNotifAccess()) {
             act.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         })
-        p.addView(permRow("SMS и контакты", Features.hasSms() && Features.granted(Manifest.permission.SEND_SMS)) {
+        if(Modules.enabled(act,"communications"))p.addView(permRow("SMS и контакты", Features.hasSms() && Features.granted(Manifest.permission.SEND_SMS)) {
             act.askPerms(arrayOf(Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS, Manifest.permission.READ_CONTACTS)) { resetFeatures() }
         })
-        p.addView(permRow("Звонки", Features.hasCalls() && Features.granted(Manifest.permission.ANSWER_PHONE_CALLS)) {
+        if(Modules.enabled(act,"communications"))p.addView(permRow("Звонки", Features.hasCalls() && Features.granted(Manifest.permission.ANSWER_PHONE_CALLS)) {
             act.askPerms(arrayOf(Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CALL_LOG,
                 Manifest.permission.ANSWER_PHONE_CALLS, Manifest.permission.CALL_PHONE)) { resetFeatures() }
         })
-        p.addView(permRow("Фото и видео", Features.hasPhotos() && Features.hasVideos()) {
+        if(Modules.enabled(act,"gallery"))p.addView(permRow("Фото и видео", Features.hasPhotos() && Features.hasVideos()) {
             act.askPerms(if (Build.VERSION.SDK_INT >= 34) arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) else if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO) else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)) { render() }
         })
         if (Build.VERSION.SDK_INT >= 33) {

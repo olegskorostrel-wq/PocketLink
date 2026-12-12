@@ -1,0 +1,25 @@
+[Unit]
+Description=PocketLink encrypted byte relay
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=simple
+User=pocketlink-relay
+Group=pocketlink-relay
+WorkingDirectory=/opt/pocketlink-relay
+Environment=HOST=127.0.0.1
+Environment=PORT=8080
+Environment=MAX_ROOMS=8
+Environment=ROOMS_FILE=/etc/pocketlink-relay/rooms.json
+ExecStart=/usr/bin/node /opt/pocketlink-relay/server.mjs
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+RestrictSUIDSGID=true
+LockPersonality=true
+UMask=0077
+[Install]
+WantedBy=multi-user.target

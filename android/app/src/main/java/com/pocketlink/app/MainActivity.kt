@@ -34,9 +34,15 @@ class MainActivity : ComponentActivity(), Hub.Observer {
     private lateinit var topBar: View
     private lateinit var navigationBar: View
     private lateinit var functionSettings: View
+    private lateinit var backButton:View
+    private val utilityHistory=java.util.ArrayDeque<Page>()
+    private var navTargets=listOf(0,1,2,3,4)
     private lateinit var statusPill: View
     private var current = -1
     private var utility: Page? = null
+    private lateinit var updateBanner:UpdateBanner
+    private var updateScreenImmersive=false
+    fun updateNoticeAllowed() = !updateScreenImmersive && utility !is UpdatesPage
     private var utilityOrigin = 4
     private var lastOrientation = 0
     private var lastFontScale = 0f
@@ -47,6 +53,8 @@ class MainActivity : ComponentActivity(), Hub.Observer {
     private var lastSentClip: String? = null
     private val pendingUris = mutableListOf<Uri>()
     private val pendingTexts = mutableListOf<String>()
+    private var chooseShareRecipient = false
+    private var shareDialog: android.app.AlertDialog? = null
     private var permCallback: (() -> Unit)? = null
 
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener { pushLocalClipboard() }
@@ -63,6 +71,32 @@ class MainActivity : ComponentActivity(), Hub.Observer {
     }
 
     fun pickFiles() = pickFilesLauncher.launch(arrayOf("*/*"))
+
+    private val scenarioImport = registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+        if(uri!=null)Thread{
+            runCatching{
+                val bytes=contentResolver.openInputStream(uri)?.use{source->val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(8192);while(out.size()<=256000){val n=source.read(buffer,0,minOf(buffer.size,256001-out.size()));if(n<0)break;out.write(buffer,0,n)};out.toByteArray()}?:error("Не удалось прочитать файл")
+                require(bytes.size<=256000){"Файл сценариев больше 256 КБ"}
+                val envelope=org.json.JSONObject(bytes.toString(Charsets.UTF_8));require(envelope.optInt("version")==1){"Неизвестный формат"}
+                val array=envelope.getJSONArray("rules");val imported=ScenarioRules.objects(array);require(imported.size==array.length()&&imported.size<=40)
+                imported.forEach(ScenarioRules::validate);val ids=imported.associate{it.getString("id") to java.util.UUID.randomUUID().toString()};require(ids.size==imported.size)
+                imported.forEach{rule->rule.put("id",ids.getValue(rule.getString("id"))).put("enabled",false)
+                    for(branch in listOf("then","else"))ScenarioRules.objects(rule.optJSONArray(branch)?:org.json.JSONArray()).filter{it.optString("type")=="scenario"}.forEach{a->a.put("id",ids[a.getString("id")]?:"missing-import-target")}}
+                runOnUiThread{android.app.AlertDialog.Builder(this).setTitle("Импортировать ${imported.size} сценариев?")
+                    .setMessage("Сценарии будут добавлены выключенными. Проверьте действия и разрешения перед включением.").setNegativeButton("Отмена",null).setPositiveButton("Добавить"){_,_->
+                        runCatching{Automation.save(Automation.rules()+imported)}.onSuccess{Hub.toast("Сценарии импортированы")}.onFailure{Hub.toast(it.message?:"Не удалось импортировать")}}
+                    .show()}
+            }.onFailure{runOnUiThread{Hub.toast(it.message?:"Ошибка файла сценариев")}}
+        }.start()
+    }
+    private val scenarioExport = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")){uri->
+        if(uri!=null)Thread{runCatching{
+            val text=org.json.JSONObject().put("version",1).put("rules",org.json.JSONArray(Automation.rules())).toString(2)
+            contentResolver.openOutputStream(uri,"wt")?.use{it.write(text.toByteArray(Charsets.UTF_8))}?:error("Не удалось записать файл")
+        }.onSuccess{runOnUiThread{Hub.toast("Сценарии экспортированы")}}.onFailure{runOnUiThread{Hub.toast("Ошибка экспорта")}}}.start()
+    }
+    fun importScenarios()=scenarioImport.launch(arrayOf("application/json","text/plain","application/octet-stream"))
+    fun exportScenarios()=scenarioExport.launch("PocketLink-сценарии.json")
 
     private val folderPicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
@@ -90,6 +124,17 @@ class MainActivity : ComponentActivity(), Hub.Observer {
             .setDesiredBarcodeFormats(com.journeyapps.barcodescanner.ScanOptions.QR_CODE)
             .setPrompt("Наведите камеру на QR в окне PocketLink на ПК")
             .setBeepEnabled(false).setOrientationLocked(false))
+    }
+
+    private var helperScannerCallback:((String)->Unit)?=null
+    private val helperScanner=registerForActivityResult(com.journeyapps.barcodescanner.ScanContract()){result->
+        val callback=helperScannerCallback;helperScannerCallback=null
+        result.contents?.let{callback?.invoke(it)}
+    }
+    fun scanHelper(callback:(String)->Unit){
+        helperScannerCallback=callback
+        helperScanner.launch(com.journeyapps.barcodescanner.ScanOptions().setDesiredBarcodeFormats(com.journeyapps.barcodescanner.ScanOptions.QR_CODE)
+            .setPrompt("QR только от вашего сервера включения PocketLink").setBeepEnabled(false).setOrientationLocked(false))
     }
 
     fun askPerms(perms: Array<String>, then: () -> Unit) {
@@ -144,7 +189,7 @@ class MainActivity : ComponentActivity(), Hub.Observer {
             isAppearanceLightNavigationBars = !T.dark
         }
 
-        pages = listOf(HomePage(this), RemotePage(this), ToolsPage(this), ScreenPage(this), DevicePage(this))
+        pages = listOf(HomePage(this), ControlPage(this), FilesPage(this), ScenarioHubPage(this), ModuleHubPage(this))
         WindowCompat.setDecorFitsSystemWindows(window, false)
         setContentView(buildLayout())
 
@@ -153,20 +198,16 @@ class MainActivity : ComponentActivity(), Hub.Observer {
             LinkService.start(this)
             Hub.autoConnectIfNeeded()
         }
-        if (Build.VERSION.SDK_INT >= 33 && !Prefs.haveAsked) {
-            Prefs.haveAsked = true
-            askPerms(arrayOf(Manifest.permission.POST_NOTIFICATIONS)) { }
-        }
-
         // при пересоздании этот intent уже обработан прежней копией
         if (savedInstanceState == null) collectShare(intent)
         else {
             savedInstanceState.getStringArrayList("queued_uris")?.mapTo(pendingUris) { Uri.parse(it) }
             savedInstanceState.getStringArrayList("queued_texts")?.let { pendingTexts.addAll(it) }
+            chooseShareRecipient = savedInstanceState.getBoolean("choose_share_recipient", false)
         }
         onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (utility != null) select(utilityOrigin)
+                if (utility != null) navigateBack()
                 else if (current != 0) select(0)
                 else finish()
             }
@@ -174,6 +215,7 @@ class MainActivity : ComponentActivity(), Hub.Observer {
         AppUpdates.schedule(this)
         select(if (savedInstanceState != null) savedInstanceState.getInt("tab", 0).coerceIn(0, 4) else 0)
         if (intent.getBooleanExtra("open_updates", false)) { intent.removeExtra("open_updates"); openUtility(UpdatesPage(this)) }
+        else if(!SetupState.complete(this)&&intent.action!=Intent.ACTION_SEND&&intent.action!=Intent.ACTION_SEND_MULTIPLE)openUtility(SetupPage(this))
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -181,6 +223,7 @@ class MainActivity : ComponentActivity(), Hub.Observer {
         outState.putInt("tab", current.coerceAtLeast(0))
         outState.putStringArrayList("queued_uris", ArrayList(pendingUris.map(Uri::toString)))
         outState.putStringArrayList("queued_texts", ArrayList(pendingTexts))
+        outState.putBoolean("choose_share_recipient", chooseShareRecipient)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -193,6 +236,8 @@ class MainActivity : ComponentActivity(), Hub.Observer {
 
     override fun onStart() {
         super.onStart()
+        runCatching{ScenarioSchedule.reconcile(this,true)}.onFailure{Automation.scheduleError(it)}
+        if(Automation.needsBackground()&&!AutomationService.running)Automation.refresh()
         Hub.uiVisible = true
         Hub.foreground()
         Hub.observe(this)
@@ -214,6 +259,7 @@ class MainActivity : ComponentActivity(), Hub.Observer {
     }
 
     override fun onStop() {
+        shareDialog?.dismiss(); shareDialog = null
         capturedVolumeKeys.clear()
         Hub.uiVisible = false
         Hub.unobserve(this)
@@ -274,33 +320,7 @@ class MainActivity : ComponentActivity(), Hub.Observer {
             orientation = LinearLayout.HORIZONTAL
             setPadding(dp(4), dp(6), dp(4), dp(6))
         }
-        val items = listOf("Главная" to R.drawable.ic_home, "Пульт" to R.drawable.ic_pointer, "ПК" to R.drawable.ic_tools,
-            "Экран" to R.drawable.ic_display, "Настройки" to R.drawable.ic_device)
-        items.forEachIndexed { i, (name, icon) ->
-            val col = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER_HORIZONTAL
-                setPadding(0, dp(2), 0, dp(2))
-                minimumHeight = dp(56)
-                background = ripple(roundBg(0, 14, this@MainActivity))
-                contentDescription = name
-                setOnClickListener { select(i) }
-            }
-            val pill = FrameLayout(this)
-            val img = ImageView(this).apply { setImageResource(icon) }
-            pill.addView(img, FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER))
-            val label = tv(this, name, 11f, T.muted).apply {
-                gravity = Gravity.CENTER
-                setSingleLine()
-                ellipsize = android.text.TextUtils.TruncateAt.END
-                setPadding(dp(2), dp(3), dp(2), 0)
-                includeFontPadding = false
-            }
-            col.addView(pill, LinearLayout.LayoutParams(dp(54), dp(34)))
-            col.addView(label, LinearLayout.LayoutParams(-1, -2))
-            navItems += NavItem(pill, img, label)
-            nav.addView(col, lp(0, weight = 1f))
-        }
+        populateNavigation(nav)
         navWrap.addView(nav)
 
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
@@ -315,11 +335,13 @@ class MainActivity : ComponentActivity(), Hub.Observer {
 
         // верхняя строка: название слева, состояние связи плашкой справа
         val top = hbox(this).apply { setPadding(dp(16), dp(10), dp(16), dp(8)) }
-        top.addView(tv(this, "PocketLink", 18f, T.text, true).apply { setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END }, lp(0, weight = 1f, r = 8, ctx = this))
+        backButton=iconBtn(this,R.drawable.ic_arrow_back,40){navigateBack()}.apply{contentDescription="Назад";visibility=View.GONE}
+        top.addView(backButton)
+        top.addView(tv(this, "PocketLink", 18f, T.text, true).apply { setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END; if(resources.configuration.fontScale>1.25f&&resources.configuration.screenWidthDp<420)visibility=View.GONE }, lp(0, weight = 1f, r = 8, ctx = this))
         val pill = hbox(this).apply {
             setPadding(dp(12), dp(7), dp(14), dp(7))
             background = ripple(roundBg(T.panel, 18, this@MainActivity, T.line, 1))
-            setOnClickListener { select(4) }
+            setOnClickListener { showDevices() }
         }
         statusPill = pill
         dot = View(this).apply { background = roundBg(T.muted, 6, this@MainActivity) }
@@ -330,10 +352,13 @@ class MainActivity : ComponentActivity(), Hub.Observer {
         pill.addView(statusText)
         top.addView(pill, lp(0, weight = 1.2f))
         topBar = top
-        val gear = TextView(this).apply { text = "⚙"; textSize = 24f; gravity = Gravity.CENTER; contentDescription = "Настройки текущей функции"; setTextColor(T.accent); setOnClickListener { (utility ?: pages.getOrNull(current))?.openSettings() } }
+        val gear = iconBtn(this,R.drawable.ic_tune,40,T.accent){ (utility ?: pages.getOrNull(current))?.openSettings() }.apply{contentDescription="Настройки текущей функции"}
         functionSettings = gear
-        top.addView(gear, lp(dp(48), dp(48), l = 8, ctx = this))
+        top.addView(gear, lp(dp(40), dp(40), l = 4, ctx = this))
+        top.addView(iconBtn(this,R.drawable.ic_settings,40){showSettings()}.apply{contentDescription="Общие настройки"},lp(dp(40),dp(40),l=4,ctx=this))
         root.addView(top)
+        updateBanner=UpdateBanner(this)
+        root.addView(updateBanner)
 
         content = FrameLayout(this)
         for (p in pages) content.addView(p.root, FrameLayout.LayoutParams(-1, -1).also { p.root.visibility = View.GONE })
@@ -343,8 +368,56 @@ class MainActivity : ComponentActivity(), Hub.Observer {
         return root
     }
 
+    private fun populateNavigation(nav:LinearLayout){
+        val items = listOf("Главная" to R.drawable.ic_home, "Управление" to R.drawable.ic_pointer, "Файлы" to R.drawable.ic_folder,
+            "Сценарии" to R.drawable.ic_automation, "Модули" to R.drawable.ic_modules)
+        navItems.clear();nav.removeAllViews()
+        navTargets=DashboardPrefs.nav(this).filter{it!=3||Modules.enabled(this,"automation")}
+        navTargets.forEach { i ->
+            val(name,icon)=items[i]
+            val col = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding(0, dp(2), 0, dp(2))
+                minimumHeight = dp(56)
+                background = ripple(roundBg(0, 14, this@MainActivity))
+                contentDescription = name
+                setOnClickListener { select(i) }
+            }
+            val pill = FrameLayout(this)
+            val img = ImageView(this).apply { setImageResource(icon) }
+            pill.addView(img, FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER))
+            val label = tv(this, name, 11f, T.muted).apply {
+                gravity = Gravity.CENTER
+                maxLines=1
+                ellipsize=android.text.TextUtils.TruncateAt.END
+                setPadding(dp(2), dp(3), dp(2), 0)
+                includeFontPadding = false
+            }
+            col.addView(pill, LinearLayout.LayoutParams(dp(54), dp(34)))
+            col.addView(label, LinearLayout.LayoutParams(-1, -2))
+            navItems += NavItem(pill, img, label)
+            nav.addView(col, lp(0, weight = 1f))
+        }
+        paintNavigation(if(current>=0)current else utilityOrigin)
+    }
+
+    private fun paintNavigation(selected:Int){
+        val largeLabels=resources.configuration.fontScale>=1.25f || resources.configuration.screenWidthDp<360 && resources.configuration.fontScale>1.1f
+        navItems.forEachIndexed { idx,item->
+            val on=navTargets[idx]==selected;val color=if(on)T.accent else T.muted
+            item.img.imageTintList=ColorStateList.valueOf(color);item.label.setTextColor(color)
+            item.label.typeface=if(on)UI_MEDIUM else android.graphics.Typeface.DEFAULT
+            item.label.visibility=if(largeLabels&&!on)View.INVISIBLE else View.VISIBLE
+            val column=item.label.parent as View
+            (column.layoutParams as LinearLayout.LayoutParams).also{it.weight=if(largeLabels&&on)2.2f else 1f;column.layoutParams=it}
+            item.pill.background=if(on)roundBg(T.accentSoft,16,this)else null
+        }
+    }
     private fun select(i: Int) {
+        pages.getOrNull(i)?.let{page->Modules.id(page)?.let{if(!Modules.allow(this,it))return}}
         utility?.let { it.onHide(); content.removeView(it.root) }
+        utilityHistory.clear()
         utility = null
         if (i == current) return
         pages.getOrNull(current)?.let { it.onHide(); it.root.visibility = View.GONE }
@@ -353,36 +426,47 @@ class MainActivity : ComponentActivity(), Hub.Observer {
         pages[i].onShow()
         updateFunctionSettings()
         if (pages[i] !is ScreenPage) setScreenImmersive(false)
-        navItems.forEachIndexed { idx, item ->
-            val on = idx == i
-            val c = if (on) T.accent else T.muted
-            item.img.imageTintList = ColorStateList.valueOf(c)
-            item.label.setTextColor(c)
-            item.label.typeface = if (on) UI_MEDIUM else android.graphics.Typeface.DEFAULT
-            item.pill.background = if (on) roundBg(T.accentSoft, 16, this) else null
-        }
+        paintNavigation(i)
     }
 
-    fun showCommands() = select(2)
-    fun showSettings() = select(4)
+    fun showCommands() = openUtility(ToolsPage(this))
+    fun showSettings() = openUtility(DevicePage(this))
+    fun showDevices() = openUtility(DevicePage(this,"Подключить новый ПК"))
+    fun navigateBack(){
+        if(utilityHistory.isEmpty()){select(utilityOrigin.coerceIn(0,4));return}
+        utility?.let{it.onHide();content.removeView(it.root)}
+        val previous=utilityHistory.removeLast();utility=previous
+        content.addView(previous.root,FrameLayout.LayoutParams(-1,-1));previous.onShow();updateFunctionSettings()
+        if(previous !is ScreenPage)setScreenImmersive(false)
+    }
 
     fun openUtility(page: Page) {
+        Modules.id(page)?.let{if(!Modules.allow(this,it))return}
         if (current >= 0) utilityOrigin = current
         pages.getOrNull(current)?.let { it.onHide(); it.root.visibility = View.GONE }
         utility?.let { it.onHide(); content.removeView(it.root) }
+        utility?.let{utilityHistory.addLast(it);while(utilityHistory.size>12)utilityHistory.removeFirst()}
         utility = page
         current = -1
         content.addView(page.root, FrameLayout.LayoutParams(-1, -1))
         page.onShow()
+        page.root.alpha=0f;page.root.animate().alpha(1f).setDuration(140).start()
         updateFunctionSettings()
         if (page !is ScreenPage) setScreenImmersive(false)
     }
 
-    private fun updateFunctionSettings() { if (::functionSettings.isInitialized) functionSettings.visibility = if ((utility ?: pages.getOrNull(current))?.hasSettings == true) View.VISIBLE else View.GONE }
+    private fun updateFunctionSettings() {
+        if(::backButton.isInitialized)backButton.visibility=if(utility!=null)View.VISIBLE else View.GONE
+        val active=utility ?: pages.getOrNull(current)
+        if (::functionSettings.isInitialized) functionSettings.visibility = if (active?.hasSettings == true && active !is HomePage) View.VISIBLE else View.GONE
+    }
     fun setScreenImmersive(enabled: Boolean) {
+        updateScreenImmersive=enabled
+        if(::updateBanner.isInitialized)updateBanner.refresh()
         if (!::topBar.isInitialized || !::navigationBar.isInitialized) return
-        topBar.visibility = if (enabled) View.GONE else View.VISIBLE
-        navigationBar.visibility = if (enabled) View.GONE else View.VISIBLE
+        val onboarding=utility is SetupPage
+        topBar.visibility = if (enabled||onboarding) View.GONE else View.VISIBLE
+        navigationBar.visibility = if (enabled||onboarding) View.GONE else View.VISIBLE
         val bars = WindowCompat.getInsetsController(window, window.decorView)
         bars.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         if (enabled) bars.hide(WindowInsetsCompat.Type.systemBars()) else bars.show(WindowInsetsCompat.Type.systemBars())
@@ -412,7 +496,17 @@ class MainActivity : ComponentActivity(), Hub.Observer {
                 updateStatus()
                 if (Hub.state == Hub.State.ONLINE) { flushShares(); pushLocalClipboard() }
             }
-            "config" -> updateStatus()
+            "config" -> {
+                updateStatus()
+                val module=utility?.let{Modules.id(it)}
+                if(module!=null&&module!="automation"&&!Hub.remoteModuleEnabled(module))select(0)
+                else (utility?:pages.getOrNull(current)).let{if(it is ControlPage||it is ModuleHubPage||it is ScenarioHubPage)it.onShow()}
+            }
+            "modules" -> {
+                populateNavigation((navigationBar as LinearLayout).getChildAt(1) as LinearLayout)
+                if(current==3&&!Modules.enabled(this,"automation")||utility?.let{Modules.id(it)?.let{id->!Modules.enabled(this,id)}}==true)select(0)
+                else (utility?:pages.getOrNull(current))?.onShow()
+            }
         }
         for (p in pages) p.onHub(ev, data)
         utility?.onHub(ev, data)
@@ -434,6 +528,11 @@ class MainActivity : ComponentActivity(), Hub.Observer {
 
     private fun collectShare(i: Intent?) {
         i ?: return
+        if (when (i.action) {
+            Intent.ACTION_SEND -> streamOf(i) != null
+            Intent.ACTION_SEND_MULTIPLE -> streamsOf(i).isNotEmpty()
+            else -> false
+        }) chooseShareRecipient = true
         when (i.action) {
             Intent.ACTION_SEND -> {
                 streamOf(i)?.let { pendingUris += it }
@@ -455,6 +554,18 @@ class MainActivity : ComponentActivity(), Hub.Observer {
         else i.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)) ?: emptyList()
 
     private fun flushShares() {
+        if (chooseShareRecipient && pendingUris.isNotEmpty()) {
+            if (shareDialog?.isShowing == true) return
+            shareDialog = android.app.AlertDialog.Builder(this).setTitle("Куда передать файлы?")
+                .setItems(arrayOf("На компьютер", "На телефон рядом")) { _, which ->
+                    chooseShareRecipient = false; shareDialog = null
+                    if (which == 0) flushShares() else {
+                        val uris = ArrayList(pendingUris); pendingUris.clear()
+                        startActivity(Intent(this, NearbyActivity::class.java).putParcelableArrayListExtra("nearbyUris", uris).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                    }
+                }.setOnCancelListener { chooseShareRecipient = false; pendingUris.clear(); shareDialog = null }.show()
+            return
+        }
         val uris = pendingUris.toList().filter { Hub.sendUri(it) }
         pendingUris.removeAll(uris.toSet())
         if (uris.isNotEmpty()) { Hub.connectForShare(); openUtility(FilesPage(this).apply { openTransfers() }) }

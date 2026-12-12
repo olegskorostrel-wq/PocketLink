@@ -18,7 +18,10 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
-internal class RelayTunnel : Closeable {
+internal class RelayTunnel(private val makeClient: () -> OkHttpClient = {
+    OkHttpClient.Builder().connectTimeout(8, TimeUnit.SECONDS)
+        .pingInterval(20, TimeUnit.SECONDS).build()
+}) : Closeable {
     private val closed = AtomicBoolean(false)
     private var websocket: WebSocket? = null
     private var local: Socket? = null
@@ -31,8 +34,7 @@ internal class RelayTunnel : Closeable {
         require(url.startsWith("wss://") && room.matches(Regex("[a-f0-9]{32}")) && token.matches(Regex("[a-f0-9]{64}")))
         val request = Request.Builder().url(url.trimEnd('/') + "/room/" + room)
             .header("X-PocketLink-Role", "phone").header("X-PocketLink-Token", token).build()
-        val service = OkHttpClient.Builder().connectTimeout(8, TimeUnit.SECONDS)
-            .pingInterval(20, TimeUnit.SECONDS).build()
+        val service = makeClient()
         client = service
         websocket = service.newWebSocket(request, object : WebSocketListener() {
             override fun onMessage(webSocket: WebSocket, text: String) {
@@ -43,8 +45,12 @@ internal class RelayTunnel : Closeable {
                 catch (_: IOException) { close() }
             }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                failure = t.message
+                if (failure == null) failure = t.message
                 ready.countDown()
+                close()
+            }
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                if (failure == null) failure = "Relay closed ($code): $reason"
                 close()
             }
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { close() }
@@ -75,7 +81,16 @@ internal class RelayTunnel : Closeable {
                     val count = input.read(buffer)
                     if (count < 0) break
                     val ws = websocket ?: break
-                    if (ws.queueSize() > 2 * 1024 * 1024 || !ws.send(buffer.toByteString(0, count))) break
+                    // A fast file producer must wait for the bounded WebSocket queue,
+                    // not turn ordinary backpressure into a broken PC connection.
+                    if (ws.queueSize() > 2 * 1024 * 1024) {
+                        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15)
+                        while (!closed.get() && ws.queueSize() > 512 * 1024 && System.nanoTime() < deadline)
+                            Thread.sleep(10)
+                        if (closed.get()) break
+                        if (ws.queueSize() > 512 * 1024) { failure = "Relay outbound queue stalled"; break }
+                    }
+                    if (!ws.send(buffer.toByteString(0, count))) { failure = "Relay send rejected"; break }
                 }
             } catch (_: IOException) {
             } finally { close() }

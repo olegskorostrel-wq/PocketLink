@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PocketLink — YouTube</title><link rel="stylesheet" href="options.css">
+</head>
+<body>
+<header><span class="logo">P</span><div><h1>PocketLink</h1><p>Пульт YouTube с телефона</p></div></header>
+<section><h2>Подключение к ПК</h2>
+<p>Запусти PocketLink на компьютере. В его разделе YouTube скопируй порт и полный ключ.</p>
+<label for="port">Порт</label><input id="port" type="number" min="48210" max="48219" value="48210">
+<label for="token">Ключ подключения</label><input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="64 символа из окна PocketLink">
+<p class="hint">После перезапуска текущей версии сервера ключ меняется — его нужно перенести заново.</p>
+<button id="save">Сохранить и подключить</button>
+</section>
+<section><h2>Состояние</h2><p id="status" role="status" aria-live="polite">Проверяю подключение…</p>
+<label for="tab">Вкладка для управления</label><select id="tab"><option value="">Выбирать автоматически</option></select>
+<button id="check" class="secondary">Проверить соединение</button>
+<button id="disconnect" class="secondary">Отключить и забыть ключ</button>
+<p class="hint">После установки обнови уже открытые вкладки YouTube. Для полноэкранного режима браузер может потребовать нажатие на самом ПК.</p>
+</section>
+<footer>Расширение передаёт название, адрес видео, состояние плеера и результаты поиска локальному PocketLink на этом ПК; он отправляет их сопряжённому телефону. Поиск обращается к YouTube в текущем браузере. Ключ хранится только локально. Аналитики и сервера разработчика нет. <a href="privacy.html" target="_blank" rel="noopener">Подробнее о данных</a></footer>
+<script src="options.js"></script>
+</body></html>

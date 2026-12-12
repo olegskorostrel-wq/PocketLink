@@ -43,7 +43,7 @@ class RemotePage(act: MainActivity) : Page(act) {
         // кнопки мыши: крайние шире, чтобы попадать большим пальцем
         val mouse = hbox(act)
         mouse.addView(btn(act, "Левая") { click(0) }, lp(0, act.dp(50), 1.2f, r = 8, ctx = act))
-        mouse.addView(btn(act, "Колесо") { click(2) }, lp(0, act.dp(50), 0.8f, r = 8, ctx = act))
+        mouse.addView(btn(act, if(act.resources.configuration.fontScale>1.3f)"СКМ"else"Колесо") { click(2) }.apply{contentDescription="Средняя кнопка мыши, колесо";setPadding(act.dp(4),act.dp(8),act.dp(4),act.dp(8))}, lp(0, act.dp(50), 0.8f, r = 8, ctx = act))
         mouse.addView(btn(act, "Правая") { click(1) }, lp(0, act.dp(50), 1.2f, ctx = act))
         r.addView(mouse, lp(l = 12, t = 8, r = 12, ctx = act))
 

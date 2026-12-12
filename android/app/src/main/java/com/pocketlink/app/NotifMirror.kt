@@ -20,6 +20,7 @@ class PlNotificationListener : NotificationListenerService() {
 
     override fun onListenerConnected() {
         instance = this
+        Hub.init(this);refresh(this)
         Prefs.init(this)
         if (Hub.state == Hub.State.ONLINE) Hub.work.execute { NotifMirror.syncAll() }
     }
@@ -29,6 +30,7 @@ class PlNotificationListener : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
+        Automation.notification(this,sbn)
         if (Hub.state == Hub.State.ONLINE) Hub.work.execute { NotifMirror.posted(sbn) }
     }
 
@@ -38,6 +40,11 @@ class PlNotificationListener : NotificationListenerService() {
 
     companion object {
         @Volatile var instance: PlNotificationListener? = null
+        fun refresh(ctx:android.content.Context){
+            if((Modules.enabled(ctx,"notifications")&&Prefs.shareNotifs&&Hub.state==Hub.State.ONLINE&&Hub.remoteModuleEnabled("notifications"))||Automation.needsNotifications()) {
+                if(instance==null&&Features.hasNotifAccess())requestRebind(android.content.ComponentName(ctx,PlNotificationListener::class.java))
+            } else instance?.requestUnbind()
+        }
     }
 }
 
@@ -82,7 +89,7 @@ object NotifMirror {
         n.actions?.filter { it.remoteInputs.isNullOrEmpty() && it.actionIntent != null && !it.title.isNullOrEmpty() } ?: emptyList()
 
     fun build(sbn: StatusBarNotification): JSONObject? {
-        if (!Prefs.shareNotifs || skip(sbn)) return null
+        if (!Modules.enabled(Hub.app,"notifications") || !Hub.remoteModuleEnabled("notifications") || !Prefs.shareNotifs || skip(sbn)) return null
         val n = sbn.notification
         val ex: Bundle = n.extras ?: Bundle()
         val title = ex.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
@@ -110,13 +117,13 @@ object NotifMirror {
     }
 
     fun removed(sbn: StatusBarNotification) {
-        if (!Prefs.shareNotifs) return
+        if (!Modules.enabled(Hub.app,"notifications") || !Hub.remoteModuleEnabled("notifications") || !Prefs.shareNotifs) return
         Hub.send("notif.remove", "key" to sbn.key)
     }
 
     fun syncAll() {
         val l = PlNotificationListener.instance ?: return
-        if (!Prefs.shareNotifs) return
+        if (!Modules.enabled(Hub.app,"notifications") || !Hub.remoteModuleEnabled("notifications") || !Prefs.shareNotifs) return
         Hub.work.execute {
             try {
                 val arr = JSONArray()
@@ -142,6 +149,7 @@ object NotifMirror {
         try { PlNotificationListener.instance?.getActiveNotifications(arrayOf(key))?.firstOrNull() } catch (_: Exception) { null }
 
     fun handle(t: String, m: JSONObject) {
+        if(!Modules.enabled(Hub.app,"notifications")||!Hub.remoteModuleEnabled("notifications")||!Prefs.shareNotifs)return
         val l = PlNotificationListener.instance ?: return
         val key = m.optString("key")
         when (t) {

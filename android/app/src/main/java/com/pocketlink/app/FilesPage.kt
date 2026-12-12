@@ -29,9 +29,11 @@ class FilesPage(act: MainActivity) : Page(act) {
     private var lastClip = ""
     private var mode = 0
     fun openTransfers() { setMode(1) }
+    fun openClipboard() { setMode(2) }
 
     override val root: View = vbox(act).also { r ->
         r.addView(pageHeading(act, "Файлы"), lp(l = 12, r = 12, ctx = act))
+        r.addView(actionRow(act, "Передать на другой телефон", "Рядом · без интернета") { Modules.open(act,"nearby") }, lp(l = 12, r = 12, b = 8, ctx = act))
         r.addView(seg.view, lp(l = 12, r = 12, b = 8, ctx = act))
         for (v in listOf(browser, transfers, clip)) {
             val sv = ScrollView(act).apply { isFillViewport = true; addView(v) }
@@ -82,7 +84,7 @@ class FilesPage(act: MainActivity) : Page(act) {
             val p = e.optString("p")
             val name = e.optString("n")
             browser.addView(
-                row(if (dir) R.drawable.ic_folder else R.drawable.ic_files, name, if (dir) "" else fmtSize(e.optLong("s")),
+                row(if (dir) R.drawable.ic_folder else R.drawable.ic_document, name, if (dir) "" else fmtSize(e.optLong("s")),
                     onLong = if (dir) null else ({ fileMenu(name, p) })) {
                     if (dir) list(p) else confirmDownload(name, p, e.optLong("s"))
                 }

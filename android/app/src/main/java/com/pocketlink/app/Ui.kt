@@ -133,7 +133,7 @@ fun btn(ctx: Context, text: String, kind: Int = 0, onClick: () -> Unit): TextVie
         else -> roundBg(T.panel2, 14, ctx)
     }
     background = ripple(shape)
-    minHeight = ctx.dp(46)
+    minHeight = ctx.dp(48)
     setPadding(ctx.dp(16), ctx.dp(8), ctx.dp(16), ctx.dp(8))
     setOnClickListener { onClick() }
 }
@@ -226,8 +226,8 @@ class Segmented(private val ctx: Context, names: List<String>, private val onPic
     private val items: List<TextView> = names.mapIndexed { i, n ->
         tv(ctx, n, 13f, T.muted, true).apply {
             gravity = Gravity.CENTER
-            minHeight = ctx.dp(38)
-            setSingleLine()
+            minHeight = ctx.dp(44)
+            maxLines=2
             setOnClickListener { onPick(i) }
             view.addView(this, lp(0, weight = 1f))
         }
@@ -279,6 +279,6 @@ fun pageHeading(ctx: Context, title: String, subtitle: String? = null): View = v
     setPadding(ctx.dp(4), ctx.dp(10), ctx.dp(4), ctx.dp(14))
 }
 
-fun pageHeading(ctx: Context, title: String): View = tv(ctx, title, 25f, T.text, true).apply {
+fun pageHeading(ctx: Context, title: String): View = tv(ctx, title, 24f, T.text, true).apply {
     setPadding(ctx.dp(2), ctx.dp(8), ctx.dp(2), ctx.dp(12))
 }

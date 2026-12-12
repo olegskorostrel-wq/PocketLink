@@ -41,6 +41,13 @@ object LocalNetwork {
             caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true && !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
         }
     }.getOrNull()
+    fun hasLocalRoute(host:String):Boolean=runCatching{
+        val address=android.net.InetAddresses.parseNumericAddress(host)
+        if(address.isLoopbackAddress)return@runCatching true
+        val manager=Hub.app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        manager.allNetworks.any{network->val caps=manager.getNetworkCapabilities(network)
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)==false&&manager.getLinkProperties(network)?.routes?.any{it.destination.prefixLength>0&&it.destination.contains(address)}==true}
+    }.getOrDefault(false)
     fun socket(host: String): Socket {
         val local = Regex("^(10\\.|192\\.168\\.|172\\.(1[6-9]|2[0-9]|3[01])\\.).*").matches(host)
         return if (local) runCatching { wifi()?.socketFactory?.createSocket() }.getOrNull() ?: Socket() else Socket()

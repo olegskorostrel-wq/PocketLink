@@ -1,0 +1,31 @@
+[Unit]
+Description=PocketLink authenticated Wake-on-LAN helper
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pocketlink-helper
+Group=pocketlink-helper
+UMask=0077
+StateDirectory=pocketlink-helper
+StateDirectoryMode=0700
+WorkingDirectory=/opt/pocketlink/relay
+ExecStart=/usr/bin/node /opt/pocketlink/relay/helper/manage.mjs serve --data /var/lib/pocketlink-helper
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/pocketlink-helper
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=multi-user.target

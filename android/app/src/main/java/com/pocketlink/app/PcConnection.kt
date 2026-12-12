@@ -48,7 +48,10 @@ class Transfer(val id: String, val incoming: Boolean, val name: String, val size
  * Все команды идут по TLS. Дельты мыши накапливаются в отдельном потоке.
  * Все колбэки Listener приходят из сетевых потоков, не из UI.
  */
-class PcConnection(private val listener: Listener) {
+class PcConnection internal constructor(private val listener: Listener, private val relayFactory: () -> RelayTunnel) {
+    constructor(listener: Listener) : this(listener, { RelayTunnel() })
+    @Volatile var viaRelay=false
+        private set
 
     interface Listener {
         fun onConnected(host: String)
@@ -85,6 +88,7 @@ class PcConnection(private val listener: Listener) {
     private val fileExec = Executors.newSingleThreadExecutor { r -> Thread(r, "pl-file").apply { isDaemon = true } }
     private val nextFileId = AtomicInteger(1)
     private val microphoneSending = AtomicBoolean(false)
+    private val microphonePending = java.util.ArrayDeque<ByteArray>()
     private val cameraSending = AtomicBoolean(false)
     val cameraBusy: Boolean get() = cameraSending.get() || !isConnected
     private val cameraExec = Executors.newSingleThreadExecutor { r -> Thread(r, "pl-camera-send").apply { isDaemon = true } }
@@ -109,15 +113,20 @@ class PcConnection(private val listener: Listener) {
         if (closed.get()) return
         thread(name = "pl-connect", isDaemon = true) {
             try {
-                val throughRelay = Prefs.useRelay && mode == Proto.AUTH_KEY
-                val raw = if (throughRelay) {
-                    RelayTunnel().also { tunnel = it }.connect(Prefs.relayUrl, Prefs.relayRoom, Prefs.relayToken)
-                } else LocalNetwork.socket(host)
+                val relay = if(mode==Proto.AUTH_KEY)Prefs.relayFor(fingerprint)else Prefs.PcRelay()
+                val relayAllowed = relay.enabled && mode == Proto.AUTH_KEY
+                var throughRelay = relayAllowed && (relay.only||!LocalNetwork.hasLocalRoute(host))
+                var raw:Socket
+                if(!throughRelay){
+                    raw=LocalNetwork.socket(host)
+                    try{raw.connect(InetSocketAddress(host,Proto.TCP_PORT),if(relayAllowed)1800 else 2500)}
+                    catch(e:IOException){raw.close();if(!relayAllowed)throw e;throughRelay=true;raw=relayFactory().also{tunnel=it}.connect(relay.url,relay.room,relay.token)}
+                }else raw=relayFactory().also{tunnel=it}.connect(relay.url,relay.room,relay.token)
                 socket = raw
                 raw.tcpNoDelay = true
                 raw.keepAlive = true
                 if (closed.get()) { raw.close(); return@thread }
-                if (!throughRelay) raw.connect(InetSocketAddress(host, Proto.TCP_PORT), 2500)
+                // A TLS identity failure below must never be treated as a reason to bypass certificate checking.
                 raw.soTimeout = 5000
                 val s = PinnedTls.connect(raw, host, fingerprint)
                 socket = s
@@ -166,6 +175,7 @@ class PcConnection(private val listener: Listener) {
                 s.soTimeout = 45000 // Backup read timeout; the independent heartbeat watchdog reconnects earlier.
 
                 isConnected = true
+                viaRelay=throughRelay
                 lastReceive = android.os.SystemClock.elapsedRealtime()
                 downloads = ResumableDownload(Hub.app, fingerprint, ::sendJson, listener::onTransfer)
                 listener.onConnected(host)
@@ -222,6 +232,7 @@ class PcConnection(private val listener: Listener) {
         control.shutdownNow()
         fileExec.shutdownNow()
         audioExec.shutdownNow()
+        synchronized(microphonePending){microphonePending.clear()}
         cameraExec.shutdownNow()
         for (reply in uploadReplies.values) reply.completeExceptionally(IOException("Connection closed"))
         uploadReplies.clear()
@@ -445,14 +456,29 @@ class PcConnection(private val listener: Listener) {
     fun sendText(text: String) = submit { writeFrame(Proto.TEXT, text.toByteArray(Charsets.UTF_8)) }
 
     fun sendMicrophone(bytes: ByteArray) {
-        if (!isConnected || !microphoneSending.compareAndSet(false, true)) return
-        try {
-            audioExec.execute {
-                try { writeFrame(Proto.MICROPHONE, bytes) }
-                catch (e: IOException) { close(describe(e)) }
-                finally { microphoneSending.set(false) }
+        if(!isConnected||bytes.isEmpty()||bytes.size>9600||bytes.size%2!=0)return
+        synchronized(microphonePending){
+            // Absorb short TLS/file-transfer jitter, without an unbounded delayed voice queue.
+            if(microphonePending.size>=3)microphonePending.removeFirst()
+            microphonePending.addLast(bytes)
+            if(!microphoneSending.compareAndSet(false,true))return
+        }
+        try{audioExec.execute {
+            while(true){
+                val chunk=synchronized(microphonePending){
+                    if(microphonePending.isEmpty()){microphoneSending.set(false);null}else microphonePending.removeFirst()
+                }?:return@execute
+                try{writeFrame(Proto.MICROPHONE,chunk)}catch(e:IOException){
+                    synchronized(microphonePending){microphonePending.clear();microphoneSending.set(false)}
+                    close(describe(e));return@execute
+                }
             }
-        } catch (_: RejectedExecutionException) { microphoneSending.set(false) }
+        }}catch(_:RejectedExecutionException){synchronized(microphonePending){microphonePending.clear();microphoneSending.set(false)}}
+    }
+
+    internal fun stopMicrophone() {
+        synchronized(microphonePending) { microphonePending.clear() }
+        sendJson(JSONObject().put("t", "microphone.stop"))
     }
 
     fun sendCamera(jpeg: ByteArray, orientation: Int, mirrored: Boolean) {

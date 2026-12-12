@@ -104,7 +104,12 @@ class TouchpadView(context: Context) : View(context) {
         hint.typeface = UI_MEDIUM
         canvas.drawText("Сенсорная панель", width / 2f, cy + 20 * density, hint)
         hint.typeface = android.graphics.Typeface.DEFAULT
-        canvas.drawText("Тап — ЛКМ · два пальца — ПКМ · удержание — выделить", width / 2f, cy + 42 * density, hint)
+        val help="Тап — ЛКМ · два пальца — ПКМ · удержание — выделить"
+        if(hint.measureText(help)<=width-24*density)canvas.drawText(help,width/2f,cy+42*density,hint)
+        else{
+            canvas.drawText("Тап — ЛКМ · два пальца — ПКМ",width/2f,cy+36*density,hint)
+            if(height>=120*density)canvas.drawText("Удержание — выделение",width/2f,cy+52*density,hint)
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")

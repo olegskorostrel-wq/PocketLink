@@ -76,6 +76,7 @@ object Hub {
         Prefs.init(app)
         outbox = UploadOutbox(app)
         LocalNetwork.watch(app) { networkChanged() }
+        Automation.init(app)
         work.execute {
             for (item in outbox.load()) {
                 val upload = Upload(item.id, Uri.fromFile(item.file), item.name, item.size, item.hash, item.fingerprint)
@@ -97,6 +98,32 @@ object Hub {
     fun transfers(): List<Transfer> = synchronized(transferMap) { transferMap.values.toList().asReversed() }
 
     fun can(what: String): Boolean = allow.optBoolean(what, false)
+    private var pcModules=JSONObject()
+    var supportsWindowsEvents=false
+        private set
+    var supportsAutomationAudio=false
+        private set
+    var supportsProfiles=false
+        private set
+    var supportsScenarioTransfer=false
+        private set
+    var supportsPowerTimer=false
+        private set
+    var pcProfiles=JSONObject()
+        private set
+    fun remoteModuleEnabled(id:String)=pcModules.optBoolean(id,true)
+    private fun receiveModules(m:JSONObject){
+        supportsWindowsEvents=m.optBoolean("automationEvents",false)
+        supportsAutomationAudio=m.optBoolean("automationAudio",false)
+        supportsProfiles=m.optBoolean("profilesSupported",false)
+        supportsScenarioTransfer=m.optBoolean("scenarioTransfer",false)
+        supportsPowerTimer=m.optBoolean("powerTimerSupported",false)
+        pcProfiles=m.optJSONObject("profiles")?:JSONObject()
+        val modules=m.optJSONArray("modules")?:return
+        pcModules=JSONObject().also{o->ScenarioRules.objects(modules).forEach{o.put(it.optString("id"),it.optBoolean("enabled"))}}
+        if(!remoteModuleEnabled("camera"))PhoneCameraService.stop(app)
+        Features.refresh();PlNotificationListener.refresh(app)
+    }
 
     // ---------- подключение ----------
 
@@ -346,6 +373,8 @@ object Hub {
         .put("dark", Prefs.themeMode == "dark" || Prefs.themeMode == "system" && (app.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES)
 
     fun sendAppearance() { send(appearanceJson().put("t", "appearance.set")) }
+    fun moduleCapabilities()=JSONObject().also{o->Modules.all.forEach{o.put(it.id,Modules.enabled(app,it.id))}}
+    fun sendCapabilities(){send(JSONObject().put("t","capabilities").put("modules",moduleCapabilities()).put("perms",Features.permsJson()))}
 
     private fun sendHello() {
         val bat = Features.batteryJson()
@@ -356,6 +385,7 @@ object Hub {
                 .put("appearance", appearanceJson())
                 .put("battery", bat)
                 .put("perms", Features.permsJson())
+                .put("modules",moduleCapabilities())
         )
     }
 
@@ -366,6 +396,7 @@ object Hub {
                 if (g != gen) return@post
                 m.optJSONObject("allow")?.let { allow = it }
                 m.optJSONArray("commands")?.let { commands = it }
+                receiveModules(m)
                 emit("config")
                 for (upload in uploads.values) resumeUpload(upload)
             }
@@ -385,6 +416,7 @@ object Hub {
                 }
                 send(JSONObject().put("t", "clip.applied").put("id", m.optInt("id")).put("ok", ok))
             }
+            "session.disconnect" -> main.post { if (g == gen) disconnect() }
             "clip.pc.result" -> main.post { if (g == gen) toast(m.optString("message")) }
             "clip.ack" -> main.post {
                 if (g == gen && pendingClipboard.remove(m.optInt("id"))) {
@@ -421,6 +453,7 @@ object Hub {
         pcOs = m.optString("os")
         m.optJSONObject("allow")?.let { allow = it }
         m.optJSONArray("commands")?.let { commands = it }
+        receiveModules(m)
         val ml = mutableListOf<String>()
         m.optJSONArray("mac")?.let { a ->
             for (i in 0 until a.length()) a.optJSONObject(i)?.optString("mac")?.takeIf { it.isNotEmpty() }?.let { ml += it }
@@ -569,30 +602,35 @@ object Hub {
     // ---------- Wake-on-LAN ----------
 
     fun wake(pc: SavedPc) {
+        if(WakeHelpers.tryWake(pc))return
         work.execute {
             var sent = 0
+            var validMacs=0
             for (mac in pc.macs) {
                 val bytes = parseMac(mac) ?: continue
+                validMacs++
                 val pkt = ByteArray(6 + 16 * 6)
                 for (i in 0 until 6) pkt[i] = 0xFF.toByte()
                 for (i in 0 until 16) System.arraycopy(bytes, 0, pkt, 6 + i * 6, 6)
                 try {
+                    var written=false
                     DatagramSocket().use { s ->
+                        LocalNetwork.bind(s)
                         s.broadcast = true
                         for (port in intArrayOf(9, 7)) {
-                            s.send(DatagramPacket(pkt, pkt.size, InetAddress.getByName("255.255.255.255"), port))
+                            for(address in LocalNetwork.broadcasts())runCatching{s.send(DatagramPacket(pkt,pkt.size,address,port));written=true}
                         }
                     }
-                    sent++
+                    if(written)sent++
                 } catch (_: Exception) { }
             }
-            toast(if (sent > 0) "Сигнал включения отправлен" else "Нет сохранённых MAC-адресов ПК: подключитесь к нему хотя бы раз")
+            toast(if(sent>0)"Сигнал включения отправлен; запуск ПК не подтверждён" else if(validMacs>0)"Не удалось отправить сигнал по локальной сети. Проверьте Wi-Fi или сервер включения" else "Нет сохранённых MAC-адресов ПК: подключитесь к нему хотя бы раз")
         }
     }
 
     private fun parseMac(s: String): ByteArray? {
         val parts = s.split('-', ':').filter { it.isNotEmpty() }
-        if (parts.size != 6) return null
+        if (parts.size != 6||parts.any{!it.matches(Regex("[0-9a-fA-F]{2}"))}) return null
         return try { ByteArray(6) { parts[it].toInt(16).toByte() } } catch (_: Exception) { null }
     }
 }
