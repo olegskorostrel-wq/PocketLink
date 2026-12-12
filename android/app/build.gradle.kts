@@ -12,8 +12,8 @@ android {
         minSdk = 29
         targetSdk = 35
         testInstrumentationRunner = "com.pocketlink.app.qa.QaRunner"
-        versionCode = 33
-        versionName = "1.16.3-dev"
+        versionCode = 34
+        versionName = "1.16.4-dev"
     }
 
     buildTypes {

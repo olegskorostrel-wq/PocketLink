@@ -17,7 +17,7 @@ object AutomationQa {
         fun test(name:String,action:()->Unit){try{action();reports+="PASS $name"}catch(e:Throwable){reports+="FAIL $name: ${e.message}"};runner.sendStatus(0,Bundle().apply{putString("stream",reports.last()+"\n")})}
         val runId="qa-"+java.util.UUID.randomUUID().toString().take(12)
         fun rule(id:String=runId)=JSONObject().put("id",id).put("name","Проверка уведомления").put("enabled",false).put("cooldown",5)
-            .put("when",JSONArray().put(JSONObject().put("type","notification").put("pkg","qa.chat").put("title","Денис "+runId).put("text","Пошли в КС")))
+            .put("when",JSONArray().put(JSONObject().put("type","notification").put("pkg","qa.chat").put("title","Тестовый контакт "+runId).put("text","Проверочное сообщение")))
             .put("then",JSONArray().put(JSONObject().put("type","pc.action").put("id","qa-auto").put("pc",Prefs.pcByHost("127.0.0.1")?.fingerprint?:"0".repeat(64)))).put("else",JSONArray())
         val act=runner.startActivitySync(Intent(ctx,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
         try{
@@ -32,7 +32,7 @@ object AutomationQa {
             test("bounded data rejects arbitrary actions and invalid schedules"){
                 check(runCatching{ScenarioRules.validate(rule().put("then",JSONArray().put(JSONObject().put("type","shell").put("value","never"))))}.isFailure)
                 check(runCatching{ScenarioRules.validate(rule().put("when",JSONArray().put(JSONObject().put("type","time").put("at","25:72"))))}.isFailure)
-                check(!ScenarioRules.matches(rule().getJSONArray("when").getJSONObject(0),JSONObject().put("type","notification").put("pkg","spoof.chat").put("title","Денис "+runId).put("text","Пошли в КС")))
+                check(!ScenarioRules.matches(rule().getJSONArray("when").getJSONObject(0),JSONObject().put("type","notification").put("pkg","spoof.chat").put("title","Тестовый контакт "+runId).put("text","Проверочное сообщение")))
             }
             test("dry run does not execute Windows or modify cooldown"){
                 Automation.save(listOf(rule()));ui{Automation.manual(runId,true)};waitFor{Automation.history().firstOrNull()?.optString("message")?.contains("без действий")==true};check(!prefs.contains("last_"+runId));check(Automation.history().first().optString("message").contains("без действий"))
@@ -45,7 +45,7 @@ object AutomationQa {
             }
             test("fresh notification hook reaches approved Windows action and suppresses duplicate/history"){
                 val r=rule().put("enabled",true);Automation.save(listOf(r));Thread.sleep(500)
-                val notification=Notification.Builder(ctx,"qa").setContentTitle("Денис "+runId).setContentText("Пошли в КС").setSmallIcon(R.drawable.ic_stat).build()
+                val notification=Notification.Builder(ctx,"qa").setContentTitle("Тестовый контакт "+runId).setContentText("Проверочное сообщение").setSmallIcon(R.drawable.ic_stat).build()
                 fun sbn(time:Long)=StatusBarNotification("qa.chat","qa.chat",6,runId,10000,0,0,notification,android.os.Process.myUserHandle(),time)
                 val now=System.currentTimeMillis();Automation.notification(ctx,sbn(now));waitFor{Automation.history().any{it.optString("message")=="Выполнено шагов: 1"}}
                 val count=Automation.history().size;Automation.notification(ctx,sbn(now));Automation.notification(ctx,sbn(now-120000));Thread.sleep(500);check(Automation.history().size==count)

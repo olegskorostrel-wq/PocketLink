@@ -107,7 +107,7 @@ class ScenarioPage(act:MainActivity):Page(act) {
     }
     private fun triggerDialog(done:(JSONObject)->Unit){val types=ScenarioRules.eventNames.keys.toList();choose("Когда",types.map{ScenarioRules.eventNames.getValue(it)}){index->val type=types[index];val node=JSONObject().put("type",type)
         when(type){
-            "notification"->form("Новое уведомление",listOf("Пакет приложения, например org.telegram.messenger (пусто — любое)" to "","Заголовок / отправитель содержит" to "","Текст содержит" to "")){v->node.put("pkg",v[0]).put("title",v[1]).put("text",v[2]);done(node)}
+            "notification"->form("Новое уведомление",listOf("Пакет приложения (пусто — любое)" to "","Заголовок / отправитель содержит" to "","Текст содержит" to "")){v->node.put("pkg",v[0]).put("title",v[1]).put("text",v[2]);done(node)}
             "time"->form("Расписание",listOf("Время, ЧЧ:ММ" to "23:00","Дни: 1=пн…7=вс, через запятую" to "1,2,3,4,5,6,7")){v->require(v[0].matches(Regex("([01][0-9]|2[0-3]):[0-5][0-9]")));require(v[1].matches(Regex("[1-7](,[1-7])*")));done(node.put("at",v[0]).put("days",v[1]))}
             "charging","wifi"->choose("Состояние",listOf("Подключено","Отключено")){done(node.put("state",if(it==0)"connected"else"disconnected"))}
             "call"->choose("Состояние звонка",listOf("Входящий","Разговор начат","Завершён")){done(node.put("state",listOf("ring","active","ended")[it]))}
@@ -115,7 +115,7 @@ class ScenarioPage(act:MainActivity):Page(act) {
                 val pcs=Prefs.pcs().filter{it.fingerprint.length==64}
                 choose("Компьютер события",pcs.map{it.name.ifBlank{it.host}}){index->node.put("pc",pcs[index].fingerprint)
                     when(type){
-                        "pc.program.started","pc.program.stopped"->form("Программа Windows",listOf("Имя EXE без пути: discord, steam или cs2" to "discord")){v->
+                        "pc.program.started","pc.program.stopped"->form("Программа Windows",listOf("Имя EXE без пути" to "")){v->
                             require(v[0].matches(Regex("[\\p{L}\\p{N}_. -]{1,80}"))){"Нужно имя EXE без пути и аргументов"};done(node.put("process",v[0].lowercase().removeSuffix(".exe")))}
                         "pc.network"->choose("Состояние сети ПК",listOf("Любое изменение","Подключена","Отключена")){if(it>0)node.put("state",if(it==1)"connected"else"disconnected");done(node)}
                         else->AlertDialog.Builder(act).setTitle("Загрузка Windows").setMessage("Телефон должен подключиться к PocketLink вскоре после загрузки Windows. Это событие не повторяется при обычном перезапуске приложения. Проверка после сна и быстрого запуска зависит от режима загрузки Windows.").setPositiveButton("Добавить"){_,_->done(node)}.setNegativeButton("Отмена",null).show()
@@ -149,7 +149,7 @@ class ScenarioPage(act:MainActivity):Page(act) {
                 else choose("Действие Windows",commands.map{it.optString("name")}){done(JSONObject().put("type","pc.action").put("id",commands[it].getString("id")).put("pc",Prefs.pcByHost(Hub.pcHost)?.fingerprint?:""))}}
             1->form("Пауза",listOf("Миллисекунды (100–60000)" to "1000")){v->val n=v[0].toLong();require(n in 100..60000);done(JSONObject().put("type","delay").put("ms",n))}
             2->form("Переменная",listOf("Имя (латиница, цифры, _)" to "","Значение" to "")){v->require(v[0].matches(Regex("[a-zA-Z0-9_]{1,32}")));require(v[1].length<=256);done(JSONObject().put("type","variable").put("key",v[0]).put("value",v[1]))}
-            3->form("Уведомление",listOf("Текст" to "Сценарий выполнен")){v->require(v[0].length in 1..500);done(JSONObject().put("type","notify").put("text",v[0]))}
+            3->form("Уведомление",listOf("Текст уведомления" to "")){v->require(v[0].length in 1..500){"Введите текст уведомления"};done(JSONObject().put("type","notify").put("text",v[0]))}
             4->done(JSONObject().put("type","wake"))
             5->{val modules=Modules.all.filter{!it.core};choose("Модуль",modules.map{it.name}){m->choose("Состояние",listOf("Включить","Выключить")){done(JSONObject().put("type","module").put("id",modules[m].id).put("enabled",it==0))}}}
             6->{val rules=Automation.rules().filter{it.optString("id")!=draft?.optString("id")};choose("Другой сценарий",rules.map{it.optString("name")}){done(JSONObject().put("type","scenario").put("id",rules[it].getString("id")))}}
@@ -173,7 +173,28 @@ class ScenarioPage(act:MainActivity):Page(act) {
             }
         }
     }
-    private fun templates(){choose("Шаблоны (выключены до настройки)",listOf("Telegram: сообщение от Дениса","Подключение к ПК","Ночной режим в 23:00","Звонок: приглушить и восстановить звук ПК")){i->
+    private fun telegramTemplate() {
+        form("Уведомление Telegram", listOf(
+            "Заголовок или отправитель содержит" to "",
+            "Текст уведомления содержит" to ""
+        )) { (sender, text) ->
+            require(sender.isNotBlank() || text.isNotBlank()) { "Заполните хотя бы одно поле" }
+            require(sender.length <= 256 && text.length <= 512) { "Сократите введённый текст" }
+            val trigger = JSONObject()
+                .put("type", "notification")
+                .put("pkg", "org.telegram.messenger")
+                .put("title", sender)
+                .put("text", text)
+            draft = fresh("Уведомление Telegram").put("when", JSONArray().put(trigger))
+            change()
+        }
+    }
+
+    private fun templates(){choose("Шаблоны (выключены до настройки)",listOf("Уведомление Telegram","Подключение к ПК","Ночной режим в 23:00","Звонок: приглушить и восстановить звук ПК")){i->
+        if(i==0){
+            telegramTemplate()
+            return@choose
+        }
         if(i==3){
             if(Hub.state!=Hub.State.ONLINE||!Hub.supportsAutomationAudio){Hub.toast("Подключите актуальную версию PocketLink на ПК");return@choose}
             val pc=Prefs.pcByHost(Hub.pcHost)?.fingerprint?:return@choose
@@ -184,7 +205,10 @@ class ScenarioPage(act:MainActivity):Page(act) {
             runCatching{Automation.save(Automation.rules()+listOf(first,second))}.onSuccess{AlertDialog.Builder(act).setTitle("Добавлены два выключенных сценария").setMessage("Включите модуль «SMS и звонки» и выдайте доступ к состоянию телефона. В Windows отдельно разрешите сценарии громкости этому телефону. Имя сохранения phone_call связывает приглушение и восстановление. При разрыве связи Windows безопасно снимает приглушение; ручные изменения громкости имеют приоритет.").setPositiveButton("Понятно",null).show();render()}.onFailure{Hub.toast(it.message?:"Не удалось добавить шаблон")}
             return@choose
         }
-        val d=fresh(listOf("Пошли в КС","ПК подключён","Ночной режим")[i]);d.put("when",JSONArray().put(when(i){0->JSONObject().put("type","notification").put("pkg","org.telegram.messenger").put("title","Денис").put("text","Пошли в КС");1->JSONObject().put("type","pc.connected");else->JSONObject().put("type","time").put("at","23:00").put("days","1,2,3,4,5,6,7")}))
-        d.put("then",JSONArray().put(JSONObject().put("type","notify").put("text","Добавьте разрешённые действия ПК в этот шаблон")));draft=d;change()
+        val d=fresh(if(i==1)"ПК подключён" else "Ночной режим")
+        val trigger=if(i==1)JSONObject().put("type","pc.connected")
+            else JSONObject().put("type","time").put("at","23:00").put("days","1,2,3,4,5,6,7")
+        draft=d.put("when",JSONArray().put(trigger))
+        change()
     }}
 }
