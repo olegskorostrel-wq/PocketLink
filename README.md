@@ -4,6 +4,8 @@
 
 Управляйте компьютером с Android, смотрите экран, передавайте файлы между устройствами, используйте телефон как камеру и микрофон. Дома достаточно общей сети. Для доступа через мобильный интернет можно развернуть свой сервер. Для обмена между двумя телефонами компьютер не нужен.
 
+**[Скачать APK](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.16-preview/PocketLink.apk)** · **[Скачать для Windows](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.16-preview/PocketLink-Windows.zip)** · [Все компоненты и версии](#download) · [Как подключить телефон](docs/USER-GUIDE.md#start)
+
 <p>
 <img src="docs/images/home.png" width="29%" alt="Главная PocketLink">
 <img src="docs/images/control.png" width="29%" alt="Пульт, экран и питание компьютера">
@@ -33,6 +35,8 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\PocketLink-Windows.zip
 
 Если хеш не совпал, остановитесь. При обновлении Android устанавливайте APK поверх приложения, сохраняя данные. Стандартные архивы GitHub **Source code** содержат исходники. Для запуска Windows скачайте именно **PocketLink-Windows.zip**. В публичной части проекта находятся Android, расширения и серверные инструменты. Клиент Windows распространяется в готовом виде.
 
+После распаковки архива сервера откройте **PocketLink.ru.html** или **PocketLink.en.html**. Руководства с иллюстрациями работают офлайн. Для скачивания программ, пакетов Linux и обновлений нужен интернет.
+
 ## Первое подключение
 
 1. Подключите телефон и ПК к одной домашней сети. ПК может быть соединён с роутером кабелем. Откройте обе программы, выберите нужные функции или пропустите мастер.
@@ -57,7 +61,3 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\PocketLink-Windows.zip
 | Обновить версию или сообщить об ошибке | [Обновление](docs/USER-GUIDE.md#updates) · [Диагностика](docs/USER-GUIDE.md#help) · [Issues](https://github.com/olegskorostrel-wq/PocketLink/issues) |
 
 **Берегите доступ.** Подтверждайте только свои устройства. Для управления через интернет не открывайте порт приложения Windows на роутере. В сообщениях об ошибке скрывайте QR-коды, адреса, ключи, уведомления и личные файлы. Снимки в инструкции сделаны с тестовыми данными.
-После распаковки архива сервера откройте **PocketLink.ru.html** или **PocketLink.en.html**. Руководства с иллюстрациями работают офлайн. Для скачивания программ, пакетов Linux и обновлений нужен интернет.
-
-**[Скачать APK](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.16-preview/PocketLink.apk)** · **[Скачать для Windows](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.16-preview/PocketLink-Windows.zip)** · [Все компоненты и версии](#download) · [Как подключить телефон](docs/USER-GUIDE.md#start)
-

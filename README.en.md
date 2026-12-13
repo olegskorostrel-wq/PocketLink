@@ -4,6 +4,8 @@
 
 Control a Windows computer from Android, view its screen, share files across devices, or use your phone as a webcam and microphone. At home the devices just need a shared network. For access over mobile data you can host your own relay. Two Android devices can also share files without a PC.
 
+**[Download APK](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.16-preview/PocketLink.apk)** · **[Download for Windows](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.16-preview/PocketLink-Windows.zip)** · [All components and versions](#download) · [Pair your phone](docs/USER-GUIDE.en.md#start)
+
 <p>
 <img src="docs/images/home.png" width="29%" alt="PocketLink home">
 <img src="docs/images/control.png" width="29%" alt="Remote, screen and computer power">
@@ -33,6 +35,8 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\PocketLink-Windows.zip
 
 Stop on any mismatch. When updating Android, install the APK over the existing app to preserve data. GitHub's automatic **Source code** archives contain sources. To run Windows, get **PocketLink-Windows.zip**. The public repository contains Android, browser extensions and server tools. The Windows client is distributed as a ready-to-run build.
 
+Extract the server bundle and open **PocketLink.ru.html** or **PocketLink.en.html** for the illustrated offline manuals. Downloading apps, Linux packages and updates requires an internet connection.
+
 ## First connection
 
 1. Put the phone and PC on the same home network. A wired PC and a phone on Wi-Fi work together. Open both apps, choose features or skip setup.
@@ -59,6 +63,3 @@ The current interface uses Russian labels. The English guide gives the matching 
 | Update or report a problem | [Updates](docs/USER-GUIDE.en.md#updates) · [Troubleshooting](docs/USER-GUIDE.en.md#help) · [Issues](https://github.com/olegskorostrel-wq/PocketLink/issues) |
 
 **Protect access.** Approve only devices you know. Keep Windows app ports off the public internet. Remove QR codes, addresses, keys, messages and personal files from bug reports. Guide screenshots use test data.
-Extract the server bundle and open **PocketLink.ru.html** or **PocketLink.en.html** for the illustrated offline manuals. Downloading apps, Linux packages and updates requires an internet connection.
-
-**[Download APK](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.16-preview/PocketLink.apk)** · **[Download for Windows](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.16-preview/PocketLink-Windows.zip)** · [All components and versions](#download) · [Pair your phone](docs/USER-GUIDE.en.md#start)

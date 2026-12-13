@@ -162,6 +162,8 @@ Both features use PocketLink pairing. Start each stream on the phone. USB debugg
 
 ### Webcam on Windows 11
 
+On the PC open **Модули → Компоненты на ПК → Проверить файлы** (Modules → PC components → Verify files). If the component is missing or damaged, stop streaming and temporarily disable the module. Click **Установить / восстановить из ZIP** (Install / restore from ZIP) and select the intact `PocketLink-Windows.zip` or `PocketLink-Camera-1.1-component.zip` from the same Windows release. Keep this ZIP compressed. Re-enable the module after verification. **Откатить** (Roll back) restores the previous verified copy if available.
+
 1. Open **Веб-камера** (Webcam) on the PC. Install PocketLink Camera if prompted. Confirm only a verified component. Restart your video calling app if necessary.
 2. On Android open **Модули → Веб-камера** (Modules → Webcam). Allow camera access, pick front or rear and start with **720p**. Tap **Использовать как веб-камеру** (Use as webcam).
 3. In Discord go to **User Settings → Voice & Video → Camera** and select **PocketLink Camera**. In other apps select the same device and check the preview.
@@ -282,6 +284,22 @@ Each PC has its own room and permission. One PC and one phone can occupy a room 
 - **Before updating**, finish transfers and check timers. Export important rules and back up server settings privately. Keep files containing keys private. A normal in-place update retains the existing pair.
 - **Before removing**, cancel timers, stop streams, disable auto-start and revoke trust. Remove the browser extension. The virtual camera and VB-CABLE are separate components. Use their installer or Windows settings to remove them if no other app needs them. Quit from the tray and save received files before removing folders. To close external access see [Relay maintenance](SELF-HOSTING.en.md#operations).
 
+### If Android opens Settings instead of the installer
+
+These screens show an upgrade from 1.16.4 to 1.16.16 on Android 15. Settings labels vary by phone.
+
+1. Check that the source shown is **PocketLink** and that you started the update yourself. Enable **Allow from this source** only for PocketLink. If Android skips this screen, go straight to the confirmation.
+2. Go **Back**. If the updates page reappears, tap **Установить скачанное** (Install download) again. The APK is already on your phone.
+3. Choose **Update** in the Android dialog. Open PocketLink after installation. You can now turn off **Allow from this source** in Android settings.
+4. Open **Обновления PocketLink** (PocketLink updates), check the installed version and tap **Проверить сейчас** (Check now). If you see both **Установлена актуальная версия** (Up to date) and **Скачанный APK уже установлен или устарел** (Downloaded APK already installed or outdated), the upgrade is complete.
+
+<p>
+<img src="images/update-permission.png" width="22%" alt="Android permission for PocketLink to request installation">
+<img src="images/update-return.png" width="22%" alt="Returning to the Install download button">
+<img src="images/update-confirm.png" width="22%" alt="Android asks to confirm the PocketLink update">
+<img src="images/update-done.png" width="22%" alt="Successful version check after installing 1.16.16">
+</p>
+
 <a id="help"></a>
 ## 16. Troubleshooting
 
@@ -297,4 +315,3 @@ Each PC has its own room and permission. One PC and one phone can occupy a room 
 | No update appears | Compare each version against [GitHub releases](https://github.com/olegskorostrel-wq/PocketLink/releases). Check GitHub access and run a manual check. The extension updates independently |
 
 When reporting a problem, include Android, Windows, PocketLink and extension versions, the connection type, reproduction steps and exact error. Hide device names, addresses, QR codes, keys, messages and personal files in screenshots. Review logs privately and never attach room registries or server configuration.
-On the PC open **Модули → Компоненты на ПК → Проверить файлы** (Modules → PC components → Verify files). If the component is missing or damaged, stop streaming and temporarily disable the module. Click **Установить / восстановить из ZIP** (Install / restore from ZIP) and select the intact `PocketLink-Windows.zip` or `PocketLink-Camera-1.1-component.zip` from the same Windows release. Keep this ZIP compressed. Re-enable the module after verification. **Откатить** (Roll back) restores the previous verified copy if available.
