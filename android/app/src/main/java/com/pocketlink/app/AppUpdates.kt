@@ -21,9 +21,33 @@ import java.security.MessageDigest
 import org.json.JSONArray
 
 object AppUpdates {
+    const val CHANGED = "com.pocketlink.app.UPDATES_CHANGED"
     data class Release(val version: String, val tag: String, val url: String, val size: Long, val digest: String)
     private const val JOB = 14721
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("updates", Context.MODE_PRIVATE)
+    private fun changed(ctx: Context) { ctx.sendBroadcast(Intent(CHANGED).setPackage(ctx.packageName)) }
+    fun promptsEnabled(ctx: Context) = prefs(ctx).getBoolean("prompts", true)
+    fun promptsEnabled(ctx: Context, enabled: Boolean) {
+        prefs(ctx).edit().putBoolean("prompts", enabled).apply { if(enabled){remove("snooze_tag");remove("snooze_until")} }.apply()
+        if (!enabled) ctx.getSystemService(NotificationManager::class.java).cancel(77)
+        changed(ctx)
+    }
+    fun postpone(ctx: Context, tag: String) {
+        prefs(ctx).edit().putString("snooze_tag", tag).putLong("snooze_until", System.currentTimeMillis() + 24L*60*60*1000).apply()
+        ctx.getSystemService(NotificationManager::class.java).cancel(77); changed(ctx)
+    }
+    fun shouldPrompt(ctx: Context, release: Release, now: Long = System.currentTimeMillis()): Boolean = promptsEnabled(ctx) && newer(release.version, installed(ctx)) &&
+        !(prefs(ctx).getString("snooze_tag", "") == release.tag && now < prefs(ctx).getLong("snooze_until", 0))
+    fun cachedRelease(ctx: Context): Release? = runCatching {
+        val raw = prefs(ctx).getString("latest", null) ?: return null
+        val json = org.json.JSONObject(raw)
+        val tag = json.getString("tag")
+        val url = json.getString("url")
+        val size = json.getLong("size")
+        if (!tag.matches(Regex("v[0-9]+\\.[0-9]+\\.[0-9]+(-preview)?")) || url != "https://github.com/olegskorostrel-wq/PocketLink/releases/download/$tag/PocketLink.apk" || size !in 1..200L*1024*1024) return null
+        Release(tag.removePrefix("v"), tag, url, size, json.optString("digest")).takeIf { newer(it.version, installed(ctx)) }
+    }.getOrNull()
+    fun downloadTag(ctx: Context) = prefs(ctx).getString("download_tag", "") ?: ""
     fun installed(ctx: Context): String = ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "0.0.0"
     private fun version(s: String): List<Int> = s.removePrefix("v").substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
     fun newer(a: String, b: String): Boolean {
@@ -61,7 +85,9 @@ object AppUpdates {
                     if (found == null || newer(tag, found.version)) found = Release(tag.removePrefix("v"), tag, url, size, asset.optString("digest"))
                 }
             }
-            prefs(ctx).edit().putLong("checked", System.currentTimeMillis()).apply()
+            val cached = found?.let { org.json.JSONObject().put("tag",it.tag).put("url",it.url).put("size",it.size).put("digest",it.digest).toString() }
+            prefs(ctx).edit().putLong("checked", System.currentTimeMillis()).putString("latest", cached).apply()
+            changed(ctx)
             return found
         } finally { conn.disconnect() }
     }
@@ -72,6 +98,8 @@ object AppUpdates {
             .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPersisted(true).setPeriodic(24 * 60 * 60 * 1000L).build())
     }
     fun notify(ctx: Context, release: Release) {
+        if (Hub.uiVisible) return
+        if (!shouldPrompt(ctx, release)) return
         if (prefs(ctx).getString("notified", "") == release.tag) return
         val nm = ctx.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel("updates", "Обновления PocketLink", NotificationManager.IMPORTANCE_DEFAULT))
@@ -97,9 +125,24 @@ object AppUpdates {
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
             .setDestinationInExternalFilesDir(ctx, Environment.DIRECTORY_DOWNLOADS, file.name)
         val id = dm.enqueue(request)
-        prefs(ctx).edit().putLong("download", id).putLong("size", release.size).putString("digest", release.digest).apply()
+        prefs(ctx).edit().putLong("download", id).putLong("size", release.size).putString("digest", release.digest).putString("download_tag", release.tag).apply()
     }
     data class Progress(val status: Int, val percent: Int)
+    data class CachedApk(val newer: Boolean, val message: String)
+    // Metadata only; installation always repeats the full hash/signature validation below.
+    fun cachedApkKey(ctx: Context): String {
+        val file = File(ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "PocketLink-update.apk")
+        return "${prefs(ctx).getLong("download", -1)}:${file.length()}:${file.lastModified()}:${ctx.packageManager.getPackageInfo(ctx.packageName, 0).longVersionCode}"
+    }
+    fun inspectCachedApk(ctx: Context): CachedApk {
+        val file = File(ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "PocketLink-update.apk")
+        if (!file.isFile || file.length() != prefs(ctx).getLong("size", 0)) return CachedApk(false, "Файл обновления недоступен или загружен не полностью. Скачай его заново")
+        val pm = ctx.packageManager
+        val apk = pm.getPackageArchiveInfo(file.absolutePath, 0) ?: return CachedApk(false, "Скачанный APK повреждён")
+        if (apk.packageName != ctx.packageName) return CachedApk(false, "Скачанный файл не является обновлением PocketLink")
+        if (apk.longVersionCode <= pm.getPackageInfo(ctx.packageName, 0).longVersionCode) return CachedApk(false, "Скачанный APK уже установлен или устарел. Новая установка не требуется")
+        return CachedApk(true, "APK скачан. При установке будут проверены подпись и контрольная сумма")
+    }
     fun progress(ctx: Context): Progress? {
         val id = prefs(ctx).getLong("download", -1)
         if (id == -1L) return null

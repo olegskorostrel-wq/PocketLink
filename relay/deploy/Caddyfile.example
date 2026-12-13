@@ -1,0 +1,16 @@
+# Dedicated public VPS only. Set RELAY_PROXY=caddy in the relay service.
+relay.example.com {
+    @relay {
+        method GET
+        path_regexp room ^/room/[a-f0-9]{32}$
+        header Upgrade websocket
+    }
+    handle @relay {
+        reverse_proxy 127.0.0.1:47881 {
+            header_up X-Real-IP {remote_host}
+        }
+    }
+    handle {
+        respond 404
+    }
+}

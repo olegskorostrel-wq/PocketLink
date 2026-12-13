@@ -4,12 +4,21 @@ import android.app.AlertDialog
 import android.view.View
 import android.widget.ScrollView
 import org.json.JSONObject
+import org.json.JSONArray
 
 class DesktopPage(act: MainActivity) : Page(act) {
     private val body = vbox(act, 12)
     override val root: View = ScrollView(act).apply { addView(body) }
     private var shown = false
     private var waiting = false
+    private var latestSensors = emptyList<JSONObject>()
+    private fun sensorText(sensor: JSONObject) = sensor.optString("device") + " · " + sensor.optString("name") + " — " + sensor.optDouble("value") + sensor.optString("unit")
+    private fun showSensors() {
+        val panel = vbox(act, 16)
+        latestSensors.forEach { panel.addView(muted(act, sensorText(it), 13f), lp(b = 12, ctx = act)) }
+        AlertDialog.Builder(act).setTitle("Датчики компьютера")
+            .setView(ScrollView(act).apply { addView(panel) }).setPositiveButton("Готово", null).show()
+    }
     private val timeout = Runnable {
         if (shown && waiting) { waiting = false; showMessage("ПК не ответил за 5 секунд. Обновите Windows-часть PocketLink и повторите.") }
     }
@@ -73,13 +82,17 @@ class DesktopPage(act: MainActivity) : Page(act) {
         body.removeAllViews()
         val metrics = state.optJSONObject("metrics") ?: JSONObject()
         body.addView(tv(act, "Состояние ПК", 18f, T.text, true))
-        val sensors = state.optJSONArray("sensors")
-        if (sensors != null && sensors.length() > 0) {
-            for (index in 0 until sensors.length()) {
-                val sensor = sensors.getJSONObject(index)
-                body.addView(muted(act, sensor.optString("device") + " · " + sensor.optString("name") + " — " + sensor.optDouble("value") + sensor.optString("unit"), 12f))
-            }
-        } else body.addView(muted(act, "Температуры и датчики GPU недоступны для этого оборудования или прав Windows", 12f))
+        val sensors = state.optJSONArray("sensors") ?: JSONArray()
+        // Also tolerate older Windows hosts that send zero/unavailable temperatures.
+        latestSensors = (0 until sensors.length()).mapNotNull { sensors.optJSONObject(it) }.filter {
+            val value = it.optDouble("value")
+            value.isFinite() && if (it.optString("unit") == "°C") value > 0 && value <= 150 else value in 0.0..100.0
+        }
+        val temperatures = latestSensors.filter { it.optString("unit") == "°C" }
+            .groupBy { it.optString("device") }.values.map { group -> group.maxBy { it.optDouble("value") } }
+        if (temperatures.isEmpty()) body.addView(muted(act, "Температуры недоступны для этого оборудования или прав Windows", 12f))
+        else temperatures.take(3).forEach { body.addView(muted(act, sensorText(it), 12f)) }
+        if (latestSensors.isNotEmpty()) body.addView(btn(act, "Все датчики · ${latestSensors.size}", 3) { showSensors() })
         body.addView(btn(act, "Яркость мониторов") { Hub.send("monitor.brightness.get") })
         body.addView(tv(act, if (metrics.isNull("cpu")) "Процессор — измеряю…" else "Процессор — " + metrics.optInt("cpu") + "%"))
         body.addView(tv(act, "Память — " + gib(metrics.optLong("memoryTotal") - metrics.optLong("memoryFree")) + " из " + gib(metrics.optLong("memoryTotal"))))

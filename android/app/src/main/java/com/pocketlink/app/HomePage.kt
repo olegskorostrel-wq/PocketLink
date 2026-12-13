@@ -1,73 +1,114 @@
 package com.pocketlink.app
 
-import android.app.AlertDialog
-import android.content.ClipboardManager
-import android.content.Context
 import android.view.View
+import android.view.Gravity
 import android.widget.ScrollView
 
-class HomePage(act: MainActivity, private val showClipboard: Boolean = false) : Page(act) {
+class HomePage(act: MainActivity, showClipboard: Boolean = false) : Page(act) {
+    private val body = vbox(act, 16)
     private var clipboardPending = showClipboard
-    private var mirrorDialog: AlertDialog? = null
-    private val body = vbox(act, 12)
+    private var visible = false
     override val root: View = ScrollView(act).apply { isFillViewport = true; addView(body) }
-    override fun onShow() = render()
-    override fun onHub(ev: String, data: Any?) {
-        if (ev == "state" || ev == "config") render()
-        if (ev == "json" && data is org.json.JSONObject && data.optString("t") == "mirror.state") {
-            mirrorDialog?.dismiss()
-            mirrorDialog = AlertDialog.Builder(act).setTitle("Экран телефона на ПК").setMessage(data.optString("message"))
-                .setPositiveButton("Понятно", null).setNeutralButton("Помощь") { _, _ -> act.openUtility(MirrorHelpPage(act)) }.show()
+    override val hasSettings = true
+    override fun openSettings() = act.openUtility(DashboardEditorPage(act))
+
+    override fun onShow() {
+        visible = true
+        render()
+        if (clipboardPending) {
+            clipboardPending = false
+            root.post { act.openUtility(FilesPage(act).apply { openClipboard() }) }
         }
     }
-    private fun online(permission: String, run: () -> Unit) {
-        if (Hub.state != Hub.State.ONLINE) { Hub.toast("Нет связи с ПК"); return }
-        if (!Hub.can(permission)) { Hub.toast("Действие запрещено в разрешениях ПК"); return }
-        run()
+
+    override fun onHide() { visible = false }
+    override fun onHub(ev: String, data: Any?) {
+        if (visible && (ev == "state" || ev == "config")) render()
     }
-    private fun power(action: String, title: String) = online("power") {
-        AlertDialog.Builder(act).setTitle(title).setMessage("Выполнить на ПК? Несохранённые данные могут потеряться.")
-            .setNegativeButton("Отмена", null).setPositiveButton("Выполнить") { _, _ -> Hub.send("power", "action" to action, "delay" to 0) }.show()
+
+    private fun deviceCard(short: Boolean): View {
+        val online = Hub.state == Hub.State.ONLINE
+        val title = when (Hub.state) {
+            Hub.State.ONLINE -> Hub.pcName.filterNot { it.isISOControl() }.trim().take(96).ifBlank { "Компьютер" }
+            Hub.State.CONNECTING -> "Подключение к ПК"
+            Hub.State.OFF -> "Подключить устройство"
+        }
+        val subtitle = when (Hub.state) {
+            Hub.State.ONLINE -> if (short) Hub.connectionLabel else Hub.connectionLabel + " · Сменить ПК"
+            Hub.State.CONNECTING -> "Выбрать другой компьютер"
+            Hub.State.OFF -> Hub.lastError.ifBlank { "Пульт, файлы и буфер обмена" }
+        }
+        return hbox(act, if (short) 10 else 14).apply {
+            background = ripple(roundBg(T.panel, 20, act, T.line, 1))
+            if (!short) {
+                val icon = dashboardIcon(act, R.drawable.ic_computer, if (online) T.accent else T.muted)
+                icon.background = roundBg(if (online) T.accentSoft else T.panel2, 14, act)
+                val pad = act.dp(9)
+                icon.setPadding(pad, pad, pad, pad)
+                addView(icon, lp(act.dp(42), act.dp(42), r = 12, ctx = act))
+            }
+            val col = vbox(act)
+            col.addView(tv(act, title, if (short) 16f else 17f, T.text, true))
+            col.addView(muted(act, subtitle), lp(t = 3, ctx = act))
+            addView(col, lp(0, weight = 1f, r = 6, ctx = act))
+            addView(dashboardIcon(act, R.drawable.ic_chevron, T.muted), lp(act.dp(18), act.dp(18)))
+            isFocusable = true
+            contentDescription = "Устройства и подключение. $title. $subtitle"
+            setOnClickListener { act.showDevices() }
+        }
     }
+
     private fun render() {
         body.removeAllViews()
-        body.addView(pageHeading(act, "Быстрые действия"))
-        body.addView(btn(act, "Поиск и все функции") { act.openUtility(FunctionDirectoryPage(act)) }, lp(b = 12, ctx = act))
-        val row = hbox(act)
-        row.addView(btn(act, "Выключить ПК", 2) { power("shutdown", "Выключить ПК?") }, lp(0, weight = 1f, r = 8, ctx = act))
-        row.addView(btn(act, "Включить ПК", 1) {
-            val pc = Prefs.lastPc()
-            if (pc == null) Hub.toast("Сначала подключитесь к ПК один раз") else Hub.wake(pc)
-        }, lp(0, weight = 1f, ctx = act))
-        body.addView(row)
-        body.addView(muted(act, "Включение по сети требует настройки Wake-on-LAN в BIOS и сетевой карте ПК.", 12f), lp(t = 6, ctx = act))
-        val clipboardHeading = sectionTitle(act, "Буфер обмена")
-        body.addView(clipboardHeading)
-        if (clipboardPending) root.post {
-            clipboardHeading.requestRectangleOnScreen(android.graphics.Rect(0, 0, clipboardHeading.width, act.dp(180)), true)
-            clipboardPending = false
+        val cfg = act.resources.configuration
+        val short = cfg.screenHeightDp < 440
+        val span = cfg.screenWidthDp - 32
+        val split = cfg.screenWidthDp >= 720 || (short && cfg.screenWidthDp >= 540)
+        val sidebar = if (split) (span * .36f).toInt().coerceIn(224, 400) else 0
+        val summary = if (split) vbox(act) else body
+        val actions = if (split) vbox(act) else body
+        if (split) {
+            val columns = hbox(act)
+            columns.gravity = Gravity.TOP
+            columns.addView(summary, lp(act.dp(sidebar), r = 16, ctx = act))
+            columns.addView(actions, lp(0, weight = 1f))
+            body.addView(columns)
         }
-        body.addView(btn(act, "Буфер телефона → на ПК", 1) { online("clipboard") {
-            val cm = act.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            val text = runCatching { cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(act)?.toString() }.getOrNull()
-            if (text.isNullOrEmpty()) Hub.toast("В буфере телефона нет текста") else Hub.sendClipboardManually(text)
-        } })
-        body.addView(btn(act, "Буфер ПК → на телефон") { online("clipboard") { Hub.send("clip.pc.request") } }, lp(t = 8, ctx = act))
-        body.addView(sectionTitle(act, "Часто нужно"))
-        body.addView(btn(act, "Файлы и передача") { act.openUtility(FilesPage(act)) })
-        body.addView(btn(act, "Тачпад, клавиатура и мультимедиа") { act.openUtility(RemotePage(act)) }, lp(t = 8, ctx = act))
-        body.addView(btn(act, "YouTube — поиск и пульт") { act.openUtility(YouTubePage(act)) }, lp(t = 8, ctx = act))
-        body.addView(btn(act, "Окна и состояние ПК") { act.openUtility(DesktopPage(act)) }, lp(t = 8, ctx = act))
-        body.addView(btn(act, "Заблокировать ПК") { online("power") { Hub.send("power", "action" to "lock", "delay" to 0) } }, lp(t = 8, ctx = act))
-        body.addView(btn(act, "Спящий режим") { power("sleep", "Перевести ПК в спящий режим?") }, lp(t = 8, ctx = act))
-        body.addView(sectionTitle(act, "Телефон и устройства"))
-        body.addView(btn(act, "Экран телефона и управление", 1) { online("commands") {
-            Hub.send("mirror.quick"); Hub.toast("Запускаю экран телефона на ПК…")
-        } }, lp(b = 8, ctx = act))
-        body.addView(btn(act, "Телефон как веб-камера для Discord") { act.openUtility(WebcamPage(act)) }, lp(b = 8, ctx = act))
-        body.addView(btn(act, "Bluetooth-пульт и геймпад") { act.openUtility(BluetoothPage(act)) })
-        body.addView(btn(act, "Телефон как микрофон ПК") { act.openUtility(MicrophonePage(act)) }, lp(t = 8, ctx = act))
-        body.addView(btn(act, "Выход звука ПК и микшер") { act.openUtility(MixerPage(act)) }, lp(t = 8, ctx = act))
-        if (Hub.state != Hub.State.ONLINE) body.addView(btn(act, "Подключить ПК", 1) { act.showSettings() }, lp(t = 12, ctx = act))
+        val pad = act.dp(if (short) 4 else 16)
+        body.setPadding(act.dp(16), pad, act.dp(16), act.dp(16))
+        if (!short) summary.addView(pageHeading(act, "Главная"))
+        summary.addView(deviceCard(short && split), lp(b = if (short) 6 else 10, ctx = act))
+        val search = hbox(act, 12).apply {
+            minimumHeight = act.dp(50)
+            background = ripple(roundBg(T.panel2, 16, act))
+            addView(dashboardIcon(act, R.drawable.ic_search, T.muted), lp(act.dp(22), act.dp(22), r = 12, ctx = act))
+            addView(tv(act, "Найти функцию", 15f, T.text))
+            isFocusable = true
+            setOnClickListener { act.openUtility(FunctionDirectoryPage(act)) }
+        }
+        summary.addView(search, lp(b = if (split) 0 else 12, ctx = act))
+        val heading = hbox(act)
+        heading.addView(tv(act, "Избранное", 19f, T.text, true), lp(0, weight = 1f))
+        heading.addView(iconBtn(act, R.drawable.ic_tune, 48, T.accent, T.accentSoft) { openSettings() }.apply {
+            contentDescription = "Настроить главную"
+        })
+        actions.addView(heading, lp(b = if (short) 4 else 10, ctx = act))
+        val available = Destinations.available(act).associateBy { it.id }
+        val ids = DashboardPrefs.favorites(act)
+        val favorites = ids.mapNotNull(available::get)
+        destinationGrid(act, actions, favorites, home = true, onChange = ::render,
+            span = if (split) span - sidebar - 16 else span)
+        if (favorites.isEmpty()) {
+            actions.addView(actionRow(act, "Добавить", "Выберите любимые действия") { openSettings() })
+        }
+        val recent = DashboardPrefs.recent(act).filterNot { it in ids }.mapNotNull(available::get).take(3)
+        if (recent.isNotEmpty()) {
+            val history = if (split && !short) summary else actions
+            history.addView(sectionTitle(act, "Недавно открывали"))
+            recent.forEach { item ->
+                history.addView(destinationTile(act, item, horizontal = true, compact = true, starred = false,
+                    onChange = ::render), lp(b = 6, ctx = act))
+            }
+        }
     }
 }

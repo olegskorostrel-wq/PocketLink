@@ -1,34 +1,21 @@
-# PocketLink YouTube 1.3.2
+# PocketLink YouTube 1.5.1
 
-Исправление1.3.1: абсолютный адрес поиска, необходимый Firefox; таймауты поиска и ответа вкладки; сохранение сообщения об ошибке до следующей удачной команды. В живом Firefox проверены поиск, названия/обложки, громкость, скорость и перемотка.
+[Русская инструкция с подключением](../docs/USER-GUIDE.md#browser) · [English setup guide](../docs/USER-GUIDE.en.md#browser)
 
-Если браузер сообщает о запрете запуска видео, один раз нажмите Play во вкладке YouTube либо разрешите автопроигрывание для YouTube в настройках браузера. Расширение показывает эту причину и не меняет защитные настройки браузера самостоятельно. В чистом тестовом профиле воспроизведение было заблокировано этой политикой; это ограничение необходимо отличать от потери связи с PocketLink.
+## Установка
 
-Исправления: диагностика подключения и неверного ключа; выбор вкладки YouTube; более устойчивый разбор результатов поиска и поддержка нового вида карточек; сохранена совместимость Android (поле id); одна неудачная команда не блокирует весь пакет; включение звука при повышении громкости. Уменьшены разрешения: нет доступа ко всем вкладкам через tabs permission.
+1. **Firefox 142+** — скачайте [подписанное Mozilla дополнение](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.16-preview/PocketLink-Firefox.xpi). Нажмите **Ctrl+Shift+A → шестерёнка → Установить дополнение из файла**. Выберите XPI и подтвердите. Для постоянной установки не используйте режим временной отладки.
+2. **Chrome 120+ и совместимые версии Яндекс Браузера** — скачайте [архив](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.16-preview/PocketLink-Chrome-Yandex.zip). Извлеките всё в постоянную папку, откройте страницу расширений, включите режим разработчика и загрузите папку с `manifest.json` как распакованное расширение.
+3. В Windows включите YouTube и откройте **Настройки → YouTube в браузере → Подключить расширение**. В настройках дополнения откройте **Подключение к ПК**. Сверьте порт, перетащите ключ в поле и нажмите **Сохранить и подключить**. Используйте тот же компьютер и нужный профиль браузера.
+4. Обновите обычную вкладку YouTube, проверьте соединение и на телефоне выберите **Управление → YouTube**. В приватных окнах пульт недоступен. Если браузер требует действие пользователя для запуска видео или полноэкранного режима, выполните его на ПК.
 
-## Firefox
+Настройки хранятся в профиле. Устанавливайте подписанный XPI поверх старого. Если автоматические обновления Firefox включены, расширение с настроенным адресом обновлений проверяет GitHub. Для распакованного расширения обновите файлы в той же папке и нажмите кнопку перезагрузки на странице расширений. [Обработка данных](../browser/privacy.html).
 
-Подписанный PocketLink-Firefox.xpi опубликован в GitHub Releases PocketLink. Скачайте XPI, откройте about:addons → шестерёнка → «Установить дополнение из файла» и выберите его. Установка постоянная, после перезапуска не исчезает. Firefox142+. Не используйте ZIP для подписи и не отключайте проверку подписей. Автоматическое получение следующих XPI пока не настроено.
+## Setup
 
-## Chrome / Яндекс
+1. **Firefox 142+** — get the [Mozilla-signed add-on](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.16-preview/PocketLink-Firefox.xpi). Use **Ctrl+Shift+A → gear → Install Add-on From File**. Pick the XPI and confirm. This installs permanently without temporary debugging.
+2. **Chrome 120+ and compatible Yandex Browser versions** — get the [ZIP](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.16-preview/PocketLink-Chrome-Yandex.zip). Extract to a permanent folder. Open the extensions page, enable Developer mode and load the folder with `manifest.json` as an unpacked extension.
+3. Enable YouTube in PocketLink Windows and go to **Settings → YouTube in browser → Connect extension (Настройки → YouTube в браузере → Подключить расширение)**. In the extension options open **Подключение к ПК**. Match the port, drag the key into the field and select **Сохранить и подключить**. Use the same computer and the intended browser profile.
+4. Reload a regular YouTube tab and test the connection. In Android open **Control → YouTube (Управление → YouTube)**. Private tabs are excluded. Your browser may require starting playback or entering full screen on the PC.
 
-Распаковать PocketLink-Chrome-Yandex.zip и загрузить папку через режим разработчика на chrome://extensions или browser://extensions. Такой способ не требует повторной загрузки после обычного перезапуска, пока папка сохранена; установка из магазина потребует отдельной публикации в магазине.
-
-## Подключение
-
-В окне расширения скопировать порт и ключ из раздела YouTube в PocketLink на ПК. Нажать «Сохранить и подключить», затем «Проверить соединение». Обновить уже открытые вкладки YouTube после установки/обновления расширения. При нескольких вкладках можно выбрать нужную.
-
-В текущем Windows-сервере ключ сохраняется с защитой DPAPI: после первой настройки повторный ввод при обычном перезапуске не нужен. Ключ изменится при потере/сбросе его хранилища. Для полноэкранного режима браузер может требовать нажатие на ПК. Расширение не обходит это ограничение.
-
-## Данные
-
-Передаются название и идентификатор видео, состояние плеера и результаты поиска локальному PocketLink, затем сопряжённому телефону. Поисковый запрос выполняется на YouTube в текущем браузере. Ключ хранится в storage.local, не синхронизируется и отправляется только на localhost. Нет аналитики и сервера разработчика. Для Firefox добавлена декларация необходимых данных по актуальным правилам Mozilla; privacy.html находится в пакете.
-
-## Проверки
-
-Автоматические проверки Firefox/Chromium сообщений, управления плеером, старых и новых карточек поиска, сложного JSON, протокола id, пробуждения фонового процесса, неверного ключа, выбора вкладки и переподключения прошли. Подпись Mozilla получена. Сквозная работа с настоящим YouTube и установленными расширениями ещё требует проверки.
-
-## Обновления расширения
-Firefox1.3.2 содержит адрес автоматических обновлений из GitHub. Версии1.3.1 и старее нужно один раз обновить вручную: открыть новый подписанный PocketLink-Firefox.xpi в Firefox и подтвердить установку поверх прежнего. Настройки и ключ сохранятся. После этого Firefox самостоятельно проверяет новые версии при включённых автообновлениях дополнений. Ручная проверка: about:addons → шестерёнка → Проверить наличие обновлений. Публикация будущих обновлений требует подписанного XPI и обновления browser-updates/firefox.json с его версией, неизменяемой ссылкой и SHA256.
-
-Chrome/Яндекс в режиме «Загрузить распакованное»: закройте страницы настроек расширения, распакуйте новый ZIP в прежнюю постоянную папку, затем на странице расширений нажмите его кнопку перезагрузки. Не удаляйте расширение: тогда локальный ключ сохраняется. Автообновление распакованной папки браузер не выполняет.
+Settings stay in the browser profile. Install a signed XPI over the old version. With Firefox auto-updates enabled, builds with an update URL check GitHub for updates. For an unpacked extension, update files in the original folder and hit Reload on the extensions page. The connection key stays in local browser storage and is used with the local Windows app. Video information, player state and search results reach your paired phone through PocketLink. Searches use YouTube in your current browser. [Data disclosure in Russian](../browser/privacy.html).

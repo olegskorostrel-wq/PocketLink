@@ -22,8 +22,7 @@ object Features {
 
     /** Регистрация приёмника системных рассылок (на Android 13+ нужен явный флаг). */
     fun register(r: BroadcastReceiver, f: IntentFilter) {
-        if (Build.VERSION.SDK_INT >= 33) ctx.registerReceiver(r, f, Context.RECEIVER_NOT_EXPORTED)
-        else ctx.registerReceiver(r, f)
+        androidx.core.content.ContextCompat.registerReceiver(ctx, r, f, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
     }
 
     fun granted(perm: String) = ctx.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED
@@ -41,7 +40,7 @@ object Features {
     fun hasVideos() = if (Build.VERSION.SDK_INT >= 33) granted(Manifest.permission.READ_MEDIA_VIDEO) || Build.VERSION.SDK_INT >= 34 && granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) else granted(Manifest.permission.READ_EXTERNAL_STORAGE)
 
     fun permsJson() = JSONObject()
-        .put("notif", hasNotifAccess()).put("sms", hasSms()).put("calls", hasCalls()).put("photos", hasPhotos() || hasVideos())
+        .put("notif", Modules.enabled(ctx,"notifications")&&hasNotifAccess()).put("sms", Modules.enabled(ctx,"communications")&&hasSms()).put("calls", Modules.enabled(ctx,"communications")&&hasCalls()).put("photos", Modules.enabled(ctx,"gallery")&&(hasPhotos() || hasVideos()))
 
     // ---------- батарея ----------
 
@@ -72,9 +71,18 @@ object Features {
         started = true
         lastBattery = ""
         try { register(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) } catch (_: Exception) { }
-        NotifMirror.syncAll()
-        if (Prefs.shareSms && hasSms()) SmsBridge.start()
-        if (Prefs.shareCalls && hasCalls()) CallBridge.start()
+        if(Modules.enabled(ctx,"notifications")) NotifMirror.syncAll()
+        refresh()
+    }
+
+    fun refresh(){
+        if(!started)return
+        SmsBridge.stop();CallBridge.stop()
+        if(Modules.enabled(ctx,"communications")&&Hub.remoteModuleEnabled("communications")){
+            if(Prefs.shareSms&&hasSms())SmsBridge.start()
+            if(Prefs.shareCalls&&hasCalls())CallBridge.start()
+        }
+        PlNotificationListener.refresh(ctx)
     }
 
     fun stop() {
@@ -84,6 +92,7 @@ object Features {
         SmsBridge.stop()
         CallBridge.stop()
         FindPhone.stop()
+        if(!Automation.needsNotifications())PlNotificationListener.instance?.requestUnbind()
     }
 
     /** Возвращает true, если сообщение обработано как функция телефона. Тяжёлое делается вне сетевого потока. */
@@ -92,11 +101,11 @@ object Features {
         when {
             t.startsWith("notif.") -> Hub.work.execute { NotifMirror.handle(t, m) }
             t == "sms.threads.get" || t == "sms.thread.get" || t == "sms.send" ->
-                Hub.work.execute { if (Prefs.shareSms) SmsBridge.handle(t, m) else Hub.send("sms.threads", "threads" to org.json.JSONArray()) }
+                Hub.work.execute { if (Modules.enabled(ctx,"communications") && Hub.remoteModuleEnabled("communications") && Prefs.shareSms) SmsBridge.handle(t, m) else Hub.send("sms.threads", "threads" to org.json.JSONArray()) }
             t == "call.answer" || t == "call.hangup" || t == "call.dial" ->
-                Hub.work.execute { if (Prefs.shareCalls) CallBridge.handle(t, m) }
+                Hub.work.execute { if (Modules.enabled(ctx,"communications") && Hub.remoteModuleEnabled("communications") && Prefs.shareCalls) CallBridge.handle(t, m) }
             t == "photos.get" || t == "photo.fetch" ->
-                Hub.work.execute { if (Prefs.sharePhotos) PhotoBridge.handle(t, m) else Hub.send("photos.list", "items" to org.json.JSONArray(), "more" to false) }
+                Hub.work.execute { if (Modules.enabled(ctx,"gallery") && Hub.remoteModuleEnabled("gallery") && Prefs.sharePhotos) PhotoBridge.handle(t, m) else Hub.send("photos.list", "items" to org.json.JSONArray(), "more" to false) }
             t == "find.start" -> FindPhone.start()
             t == "find.stop" -> FindPhone.stop()
             t == "share.text" -> shareText(m.optString("text"))

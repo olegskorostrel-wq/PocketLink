@@ -1,0 +1,43 @@
+[Unit]
+Description=PocketLink encrypted byte relay
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=simple
+User=pocketlink-relay
+Group=pocketlink-relay
+WorkingDirectory=/opt/pocketlink-relay
+Environment=HOST=127.0.0.1
+Environment=PORT=47881
+Environment=RELAY_PROXY=cloudflare
+Environment=MAX_SOCKETS=64
+Environment=AUTH_FAILURES=8
+Environment=BLOCK_SECONDS=60
+Environment=HANDSHAKES_PER_MINUTE=60
+Environment=STREAM_MIB_PER_SECOND=32
+Environment=TOTAL_MIB_PER_SECOND=8
+Environment=MAX_ROOMS=8
+Environment=ROOMS_FILE=/etc/pocketlink-relay/rooms.json
+ExecStart=/usr/bin/node /opt/pocketlink-relay/server.mjs
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+TasksMax=64
+LimitNOFILE=512
+MemoryMax=384M
+LimitCORE=0
+ProtectHome=true
+ProtectSystem=strict
+RestrictSUIDSGID=true
+LockPersonality=true
+UMask=0077
+[Install]
+WantedBy=multi-user.target

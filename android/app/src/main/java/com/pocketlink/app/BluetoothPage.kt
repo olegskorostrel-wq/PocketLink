@@ -77,7 +77,7 @@ class BluetoothPage(act: MainActivity) : Page(act) {
         body.addView(pad, lp(h = act.dp(180)))
         val keys = hbox(act)
         for ((label, code) in listOf("Esc" to 41, "Enter" to 40, "Пробел" to 44, "⌫" to 42))
-            keys.addView(btn(act, label) { keyboard(code); keyboard(0) }, lp(0, weight = 1f))
+            keys.addView(btn(act, label) { keyboard(code); keyboard(0) }.apply{setPadding(act.dp(4),act.dp(8),act.dp(4),act.dp(8))}, lp(0, weight = 1f))
         body.addView(keys)
         body.addView(muted(act, "Геймпад Bluetooth · направления и кнопки", 12f))
         val arrows = hbox(act)
@@ -85,12 +85,14 @@ class BluetoothPage(act: MainActivity) : Page(act) {
             arrows.addView(held(label, { axisX = x; axisY = y; gamepad() }, { axisX = 0; axisY = 0; gamepad() }), lp(0, weight = 1f))
         }
         body.addView(arrows)
-        val buttons = hbox(act)
-        for ((index, label) in listOf("A", "B", "X", "Y", "L", "R", "Start", "Select").withIndex()) {
-            buttons.addView(held(label, { gameButtons = gameButtons or (1 shl Prefs.gamepadButton(index)); gamepad() },
+        for(group in listOf("A", "B", "X", "Y", "L", "R", "Start", "Select").withIndex().chunked(4)){
+            val buttons = hbox(act)
+            for ((index, label) in group) {
+                buttons.addView(held(label, { gameButtons = gameButtons or (1 shl Prefs.gamepadButton(index)); gamepad() },
                 { gameButtons = gameButtons and (1 shl Prefs.gamepadButton(index)).inv(); gamepad() }), lp(0, weight = 1f))
+            }
+            body.addView(buttons,lp(t=4,ctx=act))
         }
-        body.addView(buttons)
         val sticks = hbox(act)
         sticks.addView(JoystickView(act) { x, y -> axisX = x; axisY = y; gamepad() }, lp(0, h = act.dp(120), weight = 1f))
         sticks.addView(JoystickView(act) { x, y -> rightX = x; rightY = y; gamepad() }, lp(0, h = act.dp(120), weight = 1f))
@@ -158,7 +160,7 @@ class BluetoothPage(act: MainActivity) : Page(act) {
     private fun start() {
         if (adapter == null || !adapter.isEnabled) { Hub.toast("Включи Bluetooth на телефоне"); return }
         if (profile != null) return
-        state.text = "Подготавливаю Bluetooth-пульт…"
+        state.text = state.context.getString(R.string.bt_starting)
         val accepted = adapter.getProfileProxy(act, object : BluetoothProfile.ServiceListener {
             override fun onServiceConnected(type: Int, proxy: BluetoothProfile) {
                 if (!shown) { adapter.closeProfileProxy(BluetoothProfile.HID_DEVICE, proxy); return }
@@ -175,11 +177,11 @@ class BluetoothPage(act: MainActivity) : Page(act) {
                         state.text = if (host != null) "Подключено: " + device.name else "Нет Bluetooth-связи с ПК"
                     }
                 })
-                if (!ok) state.text = "Телефон не разрешил режим HID"
+                if (!ok) state.text = state.context.getString(R.string.bt_hid_denied)
             }
             override fun onServiceDisconnected(type: Int) { profile = null; host = null; registered = false }
         }, BluetoothProfile.HID_DEVICE)
-        if (!accepted) state.text = "Эта прошивка не поддерживает Bluetooth HID"
+        if (!accepted) state.text = state.context.getString(R.string.bt_hid_unavailable)
     }
 
     override fun onShow() { shown = true; pad.sensitivity = Prefs.pointerSensitivity }

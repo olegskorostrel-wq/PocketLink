@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PocketLink — YouTube</title><link rel="stylesheet" href="options.css">
+</head>
+<body>
+<header><span class="logo" aria-hidden="true">P</span><div><h1>PocketLink</h1><p>Пульт YouTube</p></div></header>
+<section>
+<h2>Состояние</h2>
+<p id="status" role="status" aria-live="polite">Проверяю подключение…</p>
+<label for="tab">Вкладка для управления</label>
+<select id="tab" disabled><option value="">Выбирать автоматически</option></select>
+<button id="check" type="button" class="secondary">Проверить соединение</button>
+</section>
+<section>
+<details id="settings" open>
+<summary>Подключение к ПК</summary>
+<form id="connection">
+<p>Скопируй порт и ключ из раздела YouTube в PocketLink на компьютере.</p>
+<label for="port">Порт</label><input id="port" type="number" min="48210" max="48219" value="48210" required>
+<label for="token">Ключ подключения</label><input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="64 символа из PocketLink">
+<p class="hint">Ключ сохраняется на этом ПК. После перезапуска вводить его заново не нужно.</p>
+<button id="save" type="submit">Сохранить и подключить</button>
+<button id="disconnect" type="button" class="secondary" hidden>Отключить и забыть ключ</button>
+</form>
+</details>
+</section>
+<footer>Данные плеера и поиска получает PocketLink на этом ПК и сопряжённый телефон. <a href="privacy.html" target="_blank" rel="noopener">Подробнее о данных</a></footer>
+<script src="options.js"></script>
+</body></html>

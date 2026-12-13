@@ -10,23 +10,37 @@ import android.os.IBinder
 /** Держит процесс живым, пока есть связь с ПК (или идёт переподключение). Вся логика в [Hub]. */
 class LinkService : Service() {
 
-    override fun onCreate() {
-        super.onCreate()
-        Prefs.init(this)
-        Hub.init(this)
-        Notifier.createChannels(this)
-        val n = Notifier.linkNotification(this)
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        pending = false
+        // Honour every accepted foreground start before doing any application work,
+        // including a request cancelled while Android was still creating the service.
         try {
-            if (Build.VERSION.SDK_INT >= 34) startForeground(Notifier.ID_LINK, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-            else startForeground(Notifier.ID_LINK, n)
-        } catch (_: Exception) {
-            // нет права показывать уведомления / запуск службы запрещён системой: работаем без значка
+            Notifier.createChannels(this)
+            val notification = Notifier.linkNotification(this)
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(Notifier.ID_LINK, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else startForeground(Notifier.ID_LINK, notification)
+        } catch (e: RuntimeException) {
+            android.util.Log.w("PocketLink", "LinkService foreground: " + e.javaClass.simpleName)
+            Hub.serviceAlive = false
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        if (cancelPending) {
+            cancelPending = false
+            stopSelf(startId)
+            return START_NOT_STICKY
         }
         Hub.serviceAlive = true
-    }
-
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        Hub.autoConnectIfNeeded()
+        Prefs.init(this)
+        Hub.init(this)
+        if (intent == null || intent.getBooleanExtra(RESTORE, false)) {
+            if (Prefs.autoConnect && Prefs.lastPc()?.key != null) Hub.autoConnectIfNeeded()
+            else {
+                stopSelf(startId)
+                return START_NOT_STICKY
+            }
+        }
         return START_STICKY
     }
 
@@ -38,11 +52,29 @@ class LinkService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
-        fun start(ctx: Context) {
-            try { ctx.startForegroundService(Intent(ctx, LinkService::class.java)) } catch (_: Exception) { }
+        private const val RESTORE = "restore"
+        // Called only on the main thread, including boot and package broadcasts.
+        private var pending = false
+        private var cancelPending = false
+
+        fun start(ctx: Context, restore: Boolean = false) {
+            cancelPending = false
+            if (pending || Hub.serviceAlive) return
+            pending = true
+            try {
+                ctx.startForegroundService(Intent(ctx, LinkService::class.java).putExtra(RESTORE, restore))
+            } catch (e: RuntimeException) {
+                pending = false
+                android.util.Log.w("PocketLink", "LinkService start: " + e.javaClass.simpleName)
+            }
         }
 
         fun stop(ctx: Context) {
+            if (pending) {
+                cancelPending = true
+                return
+            }
+            Hub.serviceAlive = false
             ctx.stopService(Intent(ctx, LinkService::class.java))
         }
     }

@@ -1,0 +1,14 @@
+node_modules/
+rooms.json
+*.json
+!package.json
+!package-lock.json
+.env
+*.key
+*.pem
+*.secret
+*.yml
+*.yaml
+*.log
+*.pfx
+*.crt

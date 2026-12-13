@@ -48,7 +48,7 @@ class ShortcutCatalogPage(act: MainActivity, private val custom: () -> List<JSON
                 hay.contains(if (word.length > 5) word.take(6) else word)
             }
         }.distinctBy { it.optString("name") + "|" + combo(it) }.sortedBy { if (normalized(it.optString("name")).contains(normalized(query))) 0 else 1 }
-        count.text = "$category · найдено ${list.size} · справочник доступен без ПК"
+        count.text = count.context.getString(R.string.shortcut_matches, category, list.size)
         if (list.isEmpty()) results.addView(card(act).apply {
             addView(tv(act, "Не нашлось сочетания", 17f, T.text, true))
             addView(muted(act, "Попробуй короче: «звук», «вкладка», «снимок». Свою комбинацию можно создать на панели команд."))

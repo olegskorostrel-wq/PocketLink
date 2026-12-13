@@ -13,7 +13,6 @@ import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
-import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.CompletableFuture
@@ -40,15 +39,19 @@ class IncomingTarget(val stream: OutputStream, private val onFinish: (success: B
 /** Состояние одной передачи файла (для списка передач). */
 class Transfer(val id: String, val incoming: Boolean, val name: String, val size: Long) {
     @Volatile var done = 0L
-    @Volatile var state = "active" // active | done | failed
+    var detail = ""
+    @Volatile var state = "active" // active | done | failed | unreadable
 }
 
 /**
  * Одно соединение с ПК. После закрытия объект не переиспользуется, для нового подключения создаётся новый.
- * Все команды идут по TLS. Дельты мыши накапливаются в отдельном потоке.
+ * Все команды идут по TLS. Движения объединяются только между соседними командами.
  * Все колбэки Listener приходят из сетевых потоков, не из UI.
  */
-class PcConnection(private val listener: Listener) {
+class PcConnection internal constructor(private val listener: Listener, private val relayFactory: () -> RelayTunnel) {
+    constructor(listener: Listener) : this(listener, { RelayTunnel() })
+    @Volatile var viaRelay=false
+        private set
 
     interface Listener {
         fun onConnected(host: String)
@@ -74,8 +77,12 @@ class PcConnection(private val listener: Listener) {
     var isConnected = false
         private set
 
-    private var socket: Socket? = null
-    private var tunnel: RelayTunnel? = null
+    @Volatile private var socket: Socket? = null
+    @Volatile private var tunnel: RelayTunnel? = null
+    val attemptedRelay get() = tunnel != null
+    @Volatile var relayOnly = false
+        private set
+    val relayRefusal get() = tunnel?.refusal ?: 0
     private var downloads: ResumableDownload? = null
     private var out: OutputStream? = null
     private val writeLock = Any()
@@ -85,8 +92,9 @@ class PcConnection(private val listener: Listener) {
     private val fileExec = Executors.newSingleThreadExecutor { r -> Thread(r, "pl-file").apply { isDaemon = true } }
     private val nextFileId = AtomicInteger(1)
     private val microphoneSending = AtomicBoolean(false)
+    private val microphonePending = java.util.ArrayDeque<ByteArray>()
     private val cameraSending = AtomicBoolean(false)
-    val cameraBusy: Boolean get() = cameraSending.get() || !isConnected
+    val cameraBusy: Boolean get() = cameraSending.get() || !isConnected || (viaRelay && (tunnel?.queuedBytes() ?: 0L) > 131072L)
     private val cameraExec = Executors.newSingleThreadExecutor { r -> Thread(r, "pl-camera-send").apply { isDaemon = true } }
     private val audioExec = Executors.newSingleThreadExecutor { r -> Thread(r, "pl-audio").apply { isDaemon = true } }
     private val uploadReplies = ConcurrentHashMap<String, CompletableFuture<JSONObject>>()
@@ -95,29 +103,55 @@ class PcConnection(private val listener: Listener) {
     @Volatile private var lastReceive = android.os.SystemClock.elapsedRealtime()
     @Volatile private var healthDeadline = Long.MAX_VALUE
 
-    private val mouseSignal = Semaphore(0)
-    private val mouseLock = Any()
-    private var pendMoveX = 0
-    private var pendMoveY = 0
-    private var pendScrollX = 0
-    private var pendScrollY = 0
+    private class Motion(val type: Int, var dx: Int, var dy: Int)
+    private val orderLock = Any()
+    private var pendingMotion: Motion? = null
 
     // ---------- подключение ----------
 
     /** mode: Proto.AUTH_PIN (secret = код) или Proto.AUTH_KEY (secret = ключ устройства). */
-    fun connect(host: String, mode: Int, secret: ByteArray, deviceId: String, deviceName: String, fingerprint: String) {
+    fun connect(host: String, mode: Int, secret: ByteArray, deviceId: String, deviceName: String, fingerprint: String,
+                permitRelay: Boolean = true) {
         if (closed.get()) return
         thread(name = "pl-connect", isDaemon = true) {
             try {
-                val throughRelay = Prefs.useRelay && mode == Proto.AUTH_KEY
-                val raw = if (throughRelay) {
-                    RelayTunnel().also { tunnel = it }.connect(Prefs.relayUrl, Prefs.relayRoom, Prefs.relayToken)
-                } else LocalNetwork.socket(host)
+                val relay = if(mode==Proto.AUTH_KEY)Prefs.relayFor(fingerprint)else Prefs.PcRelay()
+                val relayEnabled = relay.enabled && mode == Proto.AUTH_KEY
+                relayOnly = relayEnabled && relay.only
+                val route = connectionRoute(relayEnabled, relayOnly,
+                    relayEnabled && !relayOnly && LocalNetwork.hasLocalRoute(host), permitRelay)
+                if (closed.get()) return@thread
+                if (route == ConnectionRoute.WAIT) throw IOException("Relay retry pending")
+
+                fun openTunnel(): Socket {
+                    if (closed.get()) throw IOException("Cancelled")
+                    val transport = relayFactory()
+                    tunnel = transport
+                    if (closed.get()) { transport.close(); throw IOException("Cancelled") }
+                    return transport.connect(relay.url, relay.room, relay.token)
+                }
+
+                var throughRelay = route == ConnectionRoute.RELAY
+                val raw = if (throughRelay) openTunnel() else {
+                    val direct = LocalNetwork.socket(host)
+                    // Publish the socket before connect so a network change cancels it immediately.
+                    socket = direct
+                    if (closed.get()) { direct.close(); return@thread }
+                    try {
+                        direct.connect(InetSocketAddress(host, Proto.TCP_PORT), if (relayEnabled) 1800 else 2500)
+                        direct
+                    } catch (e: IOException) {
+                        direct.close()
+                        if (closed.get() || route != ConnectionRoute.LOCAL_THEN_RELAY) throw e
+                        throughRelay = true
+                        openTunnel()
+                    }
+                }
                 socket = raw
+                if (closed.get()) { raw.close(); return@thread }
                 raw.tcpNoDelay = true
                 raw.keepAlive = true
-                if (closed.get()) { raw.close(); return@thread }
-                if (!throughRelay) raw.connect(InetSocketAddress(host, Proto.TCP_PORT), 2500)
+                // A TLS identity failure below must never be treated as a reason to bypass certificate checking.
                 raw.soTimeout = 5000
                 val s = PinnedTls.connect(raw, host, fingerprint)
                 socket = s
@@ -165,11 +199,16 @@ class PcConnection(private val listener: Listener) {
 
                 s.soTimeout = 45000 // Backup read timeout; the independent heartbeat watchdog reconnects earlier.
 
+                if (closed.get()) { s.close(); return@thread }
+                viaRelay = throughRelay
                 isConnected = true
                 lastReceive = android.os.SystemClock.elapsedRealtime()
-                downloads = ResumableDownload(Hub.app, fingerprint, ::sendJson, listener::onTransfer)
+                downloads = ResumableDownload(Hub.app, fingerprint, { message ->
+                    if (viaRelay && message.optString("t")=="download.offset")
+                        message.put("budgetKiB",InternetPolicy.current.fileKiB)
+                    sendJson(message)
+                }, listener::onTransfer)
                 listener.onConnected(host)
-                startMouseSender()
                 startKeepAlive()
 
                 while (!closed.get()) {
@@ -201,7 +240,8 @@ class PcConnection(private val listener: Listener) {
 
     private fun describe(e: Exception) = when (e) {
         is SSLHandshakeException -> "Не удалось подтвердить сертификат ПК. Проверь код и версию PocketLink."
-        is SocketTimeoutException -> "Нет ответа от ПК"
+        is RelayTunnel.Failure -> e.message ?: "Не удалось открыть соединение через интернет"
+        is SocketTimeoutException -> if (attemptedRelay) "Посредник доступен, но ПК не ответил вовремя" else "Нет ответа от ПК"
         is ConnectException, is NoRouteToHostException -> "Не удалось подключиться к ПК"
         else -> "Соединение потеряно"
     }
@@ -222,10 +262,11 @@ class PcConnection(private val listener: Listener) {
         control.shutdownNow()
         fileExec.shutdownNow()
         audioExec.shutdownNow()
+        synchronized(microphonePending){microphonePending.clear()}
         cameraExec.shutdownNow()
         for (reply in uploadReplies.values) reply.completeExceptionally(IOException("Connection closed"))
         uploadReplies.clear()
-        mouseSignal.release()
+        synchronized(orderLock) { pendingMotion = null }
         abortAllIncoming()
     }
 
@@ -295,7 +336,7 @@ class PcConnection(private val listener: Listener) {
         val inc = synchronized(incoming) { incoming.remove(id) } ?: return
         var ok = inc.tr.done == inc.tr.size
         try { inc.target.stream.close() } catch (e: IOException) { ok = false }
-        inc.target.finish(ok)
+        try { inc.target.finish(ok) } catch (_: Exception) { ok = false }
         inc.tr.state = if (ok) "done" else "failed"
         listener.onTransfer(inc.tr)
     }
@@ -360,7 +401,14 @@ class PcConnection(private val listener: Listener) {
     }
 
     /** Отправка из любого потока (в том числе главного) через единый поток управления. */
-    private fun submit(block: () -> Unit) {
+    private fun submit(block: () -> Unit) = synchronized(orderLock) {
+        // Закрываем пачку до постановки нажатия в очередь. Иначе движение после
+        // зажатия ЛКМ могло слиться с наведением, предшествующим зажатию.
+        pendingMotion = null
+        enqueue(block)
+    }
+
+    private fun enqueue(block: () -> Unit) {
         try {
             control.execute {
                 try { block() } catch (e: Exception) { close("Соединение потеряно") }
@@ -388,47 +436,34 @@ class PcConnection(private val listener: Listener) {
 
     // ---------- мышь ----------
 
-    fun move(dx: Int, dy: Int) {
-        if (!isConnected) return
-        synchronized(mouseLock) { pendMoveX += dx; pendMoveY += dy }
-        mouseSignal.release()
-    }
+    fun move(dx: Int, dy: Int) = motion(Proto.UDP_MOVE, dx, dy)
+    fun scroll(dx: Int, dy: Int) = motion(Proto.UDP_SCROLL, dx, dy)
 
-    fun scroll(dx: Int, dy: Int) {
-        if (!isConnected) return
-        synchronized(mouseLock) { pendScrollX += dx; pendScrollY += dy }
-        mouseSignal.release()
-    }
-
-    private fun startMouseSender() = thread(name = "pl-mouse", isDaemon = true) {
-        try {
-            while (!closed.get()) {
-                mouseSignal.acquire()
-                mouseSignal.drainPermits()
-                var mx = 0
-                var my = 0
-                var sx = 0
-                var sy = 0
-                synchronized(mouseLock) {
-                    mx = pendMoveX; my = pendMoveY; sx = pendScrollX; sy = pendScrollY
-                    pendMoveX = 0; pendMoveY = 0; pendScrollX = 0; pendScrollY = 0
-                }
-                while (mx != 0 || my != 0) {
-                    val cx = mx.coerceIn(-32767, 32767)
-                    val cy = my.coerceIn(-32767, 32767)
-                    sendPointer(Proto.UDP_MOVE, cx, cy)
-                    mx -= cx; my -= cy
-                }
-                while (sx != 0 || sy != 0) {
-                    val cx = sx.coerceIn(-32767, 32767)
-                    val cy = sy.coerceIn(-32767, 32767)
-                    sendPointer(Proto.UDP_SCROLL, cx, cy)
-                    sx -= cx; sy -= cy
+    private fun motion(type: Int, dx: Int, dy: Int) {
+        if (!isConnected || (dx == 0 && dy == 0)) return
+        synchronized(orderLock) {
+            val last = pendingMotion
+            if (last != null && last.type == type) {
+                last.dx += dx
+                last.dy += dy
+                return
+            }
+            val batch = Motion(type, dx, dy)
+            pendingMotion = batch
+            enqueue {
+                // После снятия пачки с очереди новые точки пишутся в следующую.
+                // Не удерживаем блокировку UI во время записи в сеть.
+                synchronized(orderLock) { if (pendingMotion === batch) pendingMotion = null }
+                var x = batch.dx
+                var y = batch.dy
+                while ((x != 0 || y != 0) && !closed.get()) {
+                    val a = x.coerceIn(-32767, 32767)
+                    val b = y.coerceIn(-32767, 32767)
+                    sendPointer(type, a, b)
+                    x -= a
+                    y -= b
                 }
             }
-        } catch (_: InterruptedException) {
-        } catch (e: IOException) {
-            close(describe(e))
         }
     }
 
@@ -445,14 +480,29 @@ class PcConnection(private val listener: Listener) {
     fun sendText(text: String) = submit { writeFrame(Proto.TEXT, text.toByteArray(Charsets.UTF_8)) }
 
     fun sendMicrophone(bytes: ByteArray) {
-        if (!isConnected || !microphoneSending.compareAndSet(false, true)) return
-        try {
-            audioExec.execute {
-                try { writeFrame(Proto.MICROPHONE, bytes) }
-                catch (e: IOException) { close(describe(e)) }
-                finally { microphoneSending.set(false) }
+        if(!isConnected||bytes.isEmpty()||bytes.size>9600||bytes.size%2!=0)return
+        synchronized(microphonePending){
+            // Absorb short TLS/file-transfer jitter, without an unbounded delayed voice queue.
+            if(microphonePending.size>=3)microphonePending.removeFirst()
+            microphonePending.addLast(bytes)
+            if(!microphoneSending.compareAndSet(false,true))return
+        }
+        try{audioExec.execute {
+            while(true){
+                val chunk=synchronized(microphonePending){
+                    if(microphonePending.isEmpty()){microphoneSending.set(false);null}else microphonePending.removeFirst()
+                }?:return@execute
+                try{writeFrame(Proto.MICROPHONE,chunk)}catch(e:IOException){
+                    synchronized(microphonePending){microphonePending.clear();microphoneSending.set(false)}
+                    close(describe(e));return@execute
+                }
             }
-        } catch (_: RejectedExecutionException) { microphoneSending.set(false) }
+        }}catch(_:RejectedExecutionException){synchronized(microphonePending){microphonePending.clear();microphoneSending.set(false)}}
+    }
+
+    internal fun stopMicrophone() {
+        synchronized(microphonePending) { microphonePending.clear() }
+        sendJson(JSONObject().put("t", "microphone.stop"))
     }
 
     fun sendCamera(jpeg: ByteArray, orientation: Int, mirrored: Boolean) {
@@ -503,8 +553,9 @@ class PcConnection(private val listener: Listener) {
             fileExec.execute {
                 val transfer = Transfer("u$id", false, name, size)
                 val power = TransferPower.acquire()
-                listener.onTransfer(transfer)
                 try {
+                    if (closed.get() || id in cancelledUploads) throw IOException("Transfer interrupted")
+                    listener.onTransfer(transfer)
                     val offsetReply = CompletableFuture<JSONObject>()
                     uploadReplies[id] = offsetReply
                     writeFrame(Proto.MSG, JSONObject().put("t", "upload.begin").put("id", id).put("name", name)
@@ -512,6 +563,9 @@ class PcConnection(private val listener: Listener) {
                     val offset = offsetReply.get(12, TimeUnit.SECONDS).optLong("offset", -1)
                     if (offset < 0 || offset > size) throw IOException("Transfer rejected")
                     transfer.done = offset
+                    // Disk errors can arrive while chunks are still flowing.
+                    val completed = CompletableFuture<JSONObject>()
+                    uploadReplies[id] = completed
                     val input = open() ?: throw IOException("Source is unavailable")
                     input.use {
                         var skip = offset
@@ -523,10 +577,19 @@ class PcConnection(private val listener: Listener) {
                         val buffer = ByteArray(65536 + 32)
                         id.toByteArray(Charsets.US_ASCII).copyInto(buffer)
                         var reported = 0L
+                        val limit = if (viaRelay) InternetPolicy.current.fileKiB else 0
+                        var nextChunk = 0L
                         while (transfer.done < size) {
+                            if (completed.isDone) throw IOException("Receiver stopped transfer")
                             if (closed.get() || id in cancelledUploads) throw IOException("Transfer interrupted")
                             val count = it.read(buffer, 32, minOf(65536L, size - transfer.done).toInt())
                             if (count <= 0) throw IOException("Source changed")
+                            if (limit > 0) {
+                                val wait = nextChunk - System.nanoTime()
+                                if (wait > 0) TimeUnit.NANOSECONDS.sleep(wait)
+                                if (closed.get() || id in cancelledUploads) throw IOException("Transfer interrupted")
+                                nextChunk = System.nanoTime() + InternetPolicy.intervalNs(count,limit)
+                            }
                             writeFrame(Proto.RESUMABLE_CHUNK, buffer.copyOf(32 + count))
                             transfer.done += count
                             if (System.currentTimeMillis() - reported > 200) {
@@ -535,8 +598,7 @@ class PcConnection(private val listener: Listener) {
                             }
                         }
                     }
-                    val completed = CompletableFuture<JSONObject>()
-                    uploadReplies[id] = completed
+                    if (closed.get() || id in cancelledUploads || completed.isDone) throw IOException("Transfer interrupted")
                     writeFrame(Proto.MSG, JSONObject().put("t", "upload.finish").put("id", id).toString().toByteArray(Charsets.UTF_8))
                     if (!completed.get(120, TimeUnit.SECONDS).optBoolean("ok")) throw IOException("Checksum verification failed")
                     transfer.state = "done"
@@ -546,6 +608,7 @@ class PcConnection(private val listener: Listener) {
                     TransferPower.release(power)
                     uploadReplies.remove(id)
                     activeUploads.remove(id)
+                    cancelledUploads.remove(id)
                     listener.onTransfer(transfer)
                 }
             }

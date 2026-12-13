@@ -30,7 +30,10 @@ class UploadOutbox(context: Context, directory: String = "upload-outbox") {
             Item(id, o.getString("name"), size, hash, fingerprint, data)
         }.getOrNull()
     }
-    @Synchronized fun enqueue(name: String, fingerprint: String, open: () -> java.io.InputStream?): Item {
+    fun enqueue(name: String, fingerprint: String, open: () -> java.io.InputStream?): Item =
+        enqueueChecked(name, fingerprint, { true }, open)
+
+    @Synchronized fun enqueueChecked(name: String, fingerprint: String, keep: (Long) -> Boolean, open: () -> java.io.InputStream?): Item {
         require(fingerprint.matches(Regex("[a-f0-9]{64}"))) { "Сначала подключите и сохраните ПК" }
         val existing = load()
         require(existing.size < 128) { "Очередь передач заполнена" }
@@ -39,18 +42,21 @@ class UploadOutbox(context: Context, directory: String = "upload-outbox") {
         val used = existing.sumOf { it.size }; val limit = 8L * 1024 * 1024 * 1024
         val digest = MessageDigest.getInstance("SHA-256"); var size = 0L
         try {
+            if (!keep(0L)) throw java.util.concurrent.CancellationException()
             (open() ?: error("Не удалось открыть файл")).use { input ->
                 FileOutputStream(part).use { output ->
                     val buffer = ByteArray(65536)
                     while (true) {
                         val count = input.read(buffer); if (count < 0) break
                         size += count
+                        if (!keep(size)) throw java.util.concurrent.CancellationException()
                         require(used + size <= limit && root.usableSpace > 16L * 1024 * 1024) { "Недостаточно места для очереди отправки" }
                         output.write(buffer, 0, count); digest.update(buffer, 0, count)
                     }
                     output.fd.sync()
                 }
             }
+            if (!keep(size)) throw java.util.concurrent.CancellationException()
             check(part.renameTo(data)) { "Не удалось сохранить очередь" }
             val hash = digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
             val pending = File(root, "$id.json.part")

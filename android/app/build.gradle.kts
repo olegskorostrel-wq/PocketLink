@@ -12,12 +12,16 @@ android {
         minSdk = 29
         targetSdk = 35
         testInstrumentationRunner = "com.pocketlink.app.qa.QaRunner"
-        versionCode = 19
-        versionName = "1.8.2"
+        versionCode = 46
+        versionName = "1.16.16"
     }
+
+    // Instrumentation must compile against the same Kotlin variant as its target.
+    if (providers.gradleProperty("qaRelease").orNull == "true") testBuildType = "release"
 
     buildTypes {
         release {
+            isDebuggable = false
             isMinifyEnabled = false
         }
     }

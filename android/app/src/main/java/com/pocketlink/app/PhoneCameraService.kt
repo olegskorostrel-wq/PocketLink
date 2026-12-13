@@ -17,14 +17,14 @@ import java.io.ByteArrayOutputStream
 class PhoneCameraService : Service() {
     companion object {
         @Volatile var active = false
-        fun start(ctx:Context,facing:String) { val intent=Intent(ctx,PhoneCameraService::class.java).putExtra("facing",facing); ctx.startForegroundService(intent) }
+        fun start(ctx:Context,facing:String) { if(!Modules.enabled(ctx,"camera"))return; val intent=Intent(ctx,PhoneCameraService::class.java).putExtra("facing",facing); ctx.startForegroundService(intent) }
         fun stop(ctx:Context) { ctx.stopService(Intent(ctx,PhoneCameraService::class.java)) }
     }
     private var worker:HandlerThread?=null
     private var camera:CameraDevice?=null
     private var session:CameraCaptureSession?=null
     private var reader:ImageReader?=null
-    private var lastFrame=0L
+    private var cadence=CameraCadence()
     private var generation=0
     private val observer=object:Hub.Observer { override fun onHub(ev:String,data:Any?) {
         if(ev=="state" && Hub.state!=Hub.State.ONLINE) stopSelf()
@@ -40,16 +40,24 @@ class PhoneCameraService : Service() {
         val open=PendingIntent.getActivity(this,3,Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE)
         val stop=PendingIntent.getService(this,4,Intent(this,PhoneCameraService::class.java).setAction("stop"),PendingIntent.FLAG_IMMUTABLE)
         val notice=Notification.Builder(this,"camera").setSmallIcon(Notifier.smallIcon(this)).setLargeIcon(Notifier.brandIcon(this)).setContentTitle("Камера передаётся на ПК").setContentText("PocketLink использует камеру").setContentIntent(open).addAction(Notification.Action.Builder(0,"Остановить",stop).build()).setOngoing(true).build()
-        try { if(Build.VERSION.SDK_INT>=29) startForeground(3,notice,ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA) else startForeground(3,notice) }
+        try { if(Build.VERSION.SDK_INT>=30) startForeground(3,notice,ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA) else startForeground(3,notice) }
         catch(error:Exception){ fail("Android запретил запуск камеры. Откройте PocketLink на телефоне и нажмите запуск ещё раз.");return START_NOT_STICKY }
-        closeCamera();active=true;val current=++generation
+        closeCamera();cadence=CameraCadence();active=true;val current=++generation
         worker=HandlerThread("PocketLink-camera").apply { start() }; val handler=Handler(worker!!.looper)
         val cameras=getSystemService(CameraManager::class.java)
         try {
             val wanted=if(intent.getStringExtra("facing")=="front")CameraCharacteristics.LENS_FACING_FRONT else CameraCharacteristics.LENS_FACING_BACK
             val id=cameras.cameraIdList.firstOrNull { cameras.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING)==wanted } ?: cameras.cameraIdList.firstOrNull() ?: throw IllegalStateException("Камера не найдена")
             val characteristics=cameras.getCameraCharacteristics(id)
-            val preset=when(Prefs.cameraQuality){"economy"->intArrayOf(640,480,10,65);"quality"->intArrayOf(1920,1080,30,85);else->intArrayOf(1280,720,15,75)}
+            val preset=when(Prefs.cameraQuality){"economy"->intArrayOf(640,480,10,65);"quality"->intArrayOf(1920,1080,30,85);else->intArrayOf(1280,720,30,80)}
+            val stream = Hub.conn ?: run { fail("Нет связи с ПК"); return START_NOT_STICKY }
+            var nextAllowedNs = 0L
+            val net=InternetPolicy.current
+            if (stream.viaRelay) {
+                val max=when(net.width){960->640;1600->1280;else->1920}
+                preset[0]=minOf(max,preset[0]); preset[1]=minOf(if(max==640)480 else max*9/16,preset[1])
+                preset[2]=minOf(net.fps,preset[2]); preset[3]=minOf(net.quality,preset[3])
+            }
             val sizes=characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)?.getOutputSizes(ImageFormat.YUV_420_888)?.filter { it.width<=preset[0] && it.height<=preset[1] } ?: emptyList()
             val size=sizes.minByOrNull { kotlin.math.abs(it.width*it.height-preset[0]*preset[1]) } ?: android.util.Size(640,480)
             val orientation=characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
@@ -57,9 +65,8 @@ class PhoneCameraService : Service() {
             reader=ImageReader.newInstance(size.width,size.height,ImageFormat.YUV_420_888,2).apply { setOnImageAvailableListener({ source ->
                 val image=runCatching { source.acquireLatestImage() }.getOrNull() ?: return@setOnImageAvailableListener
                 image.use {
-                    val now=SystemClock.elapsedRealtime()
-                    if(now-lastFrame<1000/preset[2] || current!=generation || Hub.state!=Hub.State.ONLINE || Hub.conn?.cameraBusy!=false)return@use
-                    lastFrame=now
+                    val now=SystemClock.elapsedRealtimeNanos()
+                    if(current!=generation || Hub.state!=Hub.State.ONLINE || Hub.conn !== stream || stream.cameraBusy || now<nextAllowedNs || !cadence.allow(now,preset[2]))return@use
                     runCatching {
                         val bytes=nv21(image);val output=ByteArrayOutputStream()
                         val yuv=YuvImage(bytes,ImageFormat.NV21,image.width,image.height,null)
@@ -67,7 +74,8 @@ class PhoneCameraService : Service() {
                         do { output.reset(); yuv.compressToJpeg(Rect(0,0,image.width,image.height),compression,output); compression-=15 } while(output.size()>850000 && compression>=40)
                         val rotation=(getSystemService(android.view.WindowManager::class.java).defaultDisplay.rotation)*90
                         val upright=if(front)(orientation+rotation)%360 else (orientation-rotation+360)%360
-                        Hub.conn?.sendCamera(output.toByteArray(),upright,front)
+                        if (stream.viaRelay) nextAllowedNs = now + InternetPolicy.intervalNs(output.size(),net.cameraKiB)
+                        if (Hub.conn === stream && current == generation) stream.sendCamera(output.toByteArray(),upright,front)
                     }
                 }
             },handler) }
@@ -98,7 +106,8 @@ class PhoneCameraService : Service() {
         val w=image.width;val h=image.height;val result=ByteArray(w*h*3/2)
         val y=image.planes[0];val yBuffer=y.buffer.duplicate();val origin=yBuffer.position()
         for(row in 0 until h){ if(y.pixelStride==1){yBuffer.position(origin+row*y.rowStride);yBuffer.get(result,row*w,w)}else for(col in 0 until w)result[row*w+col]=yBuffer.get(origin+row*y.rowStride+col*y.pixelStride) }
-        for(row in 0 until h/2)for(col in 0 until w/2){val u=image.planes[1];val v=image.planes[2];val offset=w*h+row*w+col*2;result[offset]=v.buffer.get(row*v.rowStride+col*v.pixelStride);result[offset+1]=u.buffer.get(row*u.rowStride+col*u.pixelStride)}
+        val u=image.planes[1];val v=image.planes[2]
+        CameraChroma.copy(w,h,u.buffer,u.rowStride,u.pixelStride,v.buffer,v.rowStride,v.pixelStride,result)
         return result
     }
 }

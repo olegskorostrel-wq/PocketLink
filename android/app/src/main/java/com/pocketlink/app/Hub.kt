@@ -30,7 +30,7 @@ object Hub {
         fun onHub(ev: String, data: Any?)
     }
 
-    lateinit var app: Context
+    lateinit var app: android.app.Application
         private set
     private var inited = false
     val main = Handler(Looper.getMainLooper())
@@ -56,31 +56,43 @@ object Hub {
     private val uploads = java.util.concurrent.ConcurrentHashMap<String, Upload>()
     private val uploadRetries = java.util.concurrent.ConcurrentHashMap<String, Int>()
     private lateinit var outbox: UploadOutbox
-    private var targetPc: SavedPc? = null
-    private var activeFingerprint = ""
+    // Outbox writes are serialized already. Don't create a waiting thread per file.
+    private val preparation = Executors.newSingleThreadExecutor { r -> Thread(r,"pl-prepare").apply { isDaemon=true } }
+    @Volatile private var targetPc: SavedPc? = null
+    @Volatile private var activeFingerprint = ""
+    val connectedId: String? get() = activeFingerprint.takeIf { state == State.ONLINE && it.length == 64 }
     private var attemptStarted = 0L
+    private val relayDelays = RelayRetryGate()
+    val connectionLabel: String get() = if (conn?.viaRelay == true) LocalNetwork.internetLabel() else "Локальная сеть"
+    internal fun connectingTo(id: String) = state == State.CONNECTING && targetPc?.fingerprint == id
     private var discovering = false
     private var lastDiscovery = 0L
 
     @Volatile private var gen = 0
-    private var wantOnline = false
+    @Volatile private var wantOnline = false
     private var host = ""
-    private var pin: String? = null
+    @Volatile private var pin: String? = null
     private var attempt = 0
     private var lastClipFromPc: String? = null
 
     fun init(ctx: Context) {
         if (inited) return
         inited = true
-        app = ctx.applicationContext
+        app = ctx.applicationContext as android.app.Application
         Prefs.init(app)
         outbox = UploadOutbox(app)
-        LocalNetwork.watch(app) { networkChanged() }
+        LocalNetwork.watch(app) { localChanged -> networkChanged(localChanged) }
+        Automation.init(app)
         work.execute {
             for (item in outbox.load()) {
                 val upload = Upload(item.id, Uri.fromFile(item.file), item.name, item.size, item.hash, item.fingerprint)
-                uploads[item.id] = upload
-                main.post { showQueued(upload); resumeUpload(upload) }
+                main.post {
+                    synchronized(transferMap) {
+                        uploads[item.id] = upload
+                        showQueued(upload)
+                    }
+                    resumeUpload(upload)
+                }
             }
         }
     }
@@ -97,6 +109,32 @@ object Hub {
     fun transfers(): List<Transfer> = synchronized(transferMap) { transferMap.values.toList().asReversed() }
 
     fun can(what: String): Boolean = allow.optBoolean(what, false)
+    private var pcModules=JSONObject()
+    var supportsWindowsEvents=false
+        private set
+    var supportsAutomationAudio=false
+        private set
+    var supportsProfiles=false
+        private set
+    var supportsScenarioTransfer=false
+        private set
+    var supportsPowerTimer=false
+        private set
+    var pcProfiles=JSONObject()
+        private set
+    fun remoteModuleEnabled(id:String)=pcModules.optBoolean(id,true)
+    private fun receiveModules(m:JSONObject){
+        supportsWindowsEvents=m.optBoolean("automationEvents",false)
+        supportsAutomationAudio=m.optBoolean("automationAudio",false)
+        supportsProfiles=m.optBoolean("profilesSupported",false)
+        supportsScenarioTransfer=m.optBoolean("scenarioTransfer",false)
+        supportsPowerTimer=m.optBoolean("powerTimerSupported",false)
+        pcProfiles=m.optJSONObject("profiles")?:JSONObject()
+        val modules=m.optJSONArray("modules")?:return
+        pcModules=JSONObject().also{o->ScenarioRules.objects(modules).forEach{o.put(it.optString("id"),it.optBoolean("enabled"))}}
+        if(!remoteModuleEnabled("camera"))PhoneCameraService.stop(app)
+        Features.refresh();PlNotificationListener.refresh(app)
+    }
 
     // ---------- подключение ----------
 
@@ -107,41 +145,104 @@ object Hub {
             if (!Prefs.autoConnect) return@post
             val pc = Prefs.lastPc() ?: return@post
             if (pc.key == null) return@post
-            connect(pc.host, null)
+            // Check and claim the connection in this same main-loop turn. Another posted
+            // connect used to race onStart, network callbacks and service restoration.
+            connectOnMain(pc.host, null, pc.fingerprint)
         }
     }
 
     /** pin != null: сопряжение по коду, иначе по сохранённому ключу. */
-    fun connect(h: String, pinCode: String?) {
-        main.post {
-            if (!inited) return@post
-            LinkService.start(app)
-            wantOnline = true
-            host = h.trim()
-            targetPc = Prefs.pcByHost(host)
-            pin = pinCode
-            attempt = 0
-            lastError = ""
-            startAttempt()
+    fun connectSaved(pc: SavedPc) = connect(pc.host, null, pc.fingerprint)
+
+    fun forget(pc: SavedPc) {
+        if (targetPc?.fingerprint == pc.fingerprint || pin?.substringAfter('.') == pc.fingerprint) {
+            disconnectNow()
+            targetPc = null
+            activeFingerprint = ""
+            pin = null
         }
+        Prefs.removePc(pc)
     }
 
-    fun disconnect() {
-        main.post {
-            wantOnline = false
-            main.removeCallbacks(retry)
-            gen++
-            conn?.disconnect()
-            conn = null
-            goOffline("")
-            LinkService.stop(app)
+    fun connect(h: String, pinCode: String?) = connect(h, pinCode, null)
+
+    private fun connect(h: String, pinCode: String?, savedId: String?) {
+        main.post { connectOnMain(h, pinCode, savedId) }
+    }
+
+    private fun connectOnMain(h: String, pinCode: String?, savedId: String?) {
+        if (!inited) return
+        val address = h.trim()
+        val saved = when {
+            pinCode != null -> Prefs.pcById(pinCode.substringAfter('.').lowercase())
+            savedId != null -> Prefs.pcById(savedId)
+            else -> Prefs.pcByHost(address)
         }
+        if (pinCode == null && saved == null) {
+            toast("Выберите компьютер в разделе «Мои компьютеры» или введите код сопряжения")
+            return
+        }
+        if (state != State.OFF) disconnectNow(keepService = true)
+        pcName = ""
+        pcHost = ""
+        allow = JSONObject()
+        commands = JSONArray()
+        pcModules = JSONObject()
+        pcProfiles = JSONObject()
+        supportsWindowsEvents = false
+        supportsAutomationAudio = false
+        supportsProfiles = false
+        supportsScenarioTransfer = false
+        supportsPowerTimer = false
+        macs = emptyList()
+        wantOnline = true
+        LinkService.start(app)
+        host = if (savedId != null) saved!!.host else address
+        targetPc = saved
+        pin = pinCode
+        attempt = 0
+        lastError = ""
+        startAttempt(tryLocal = true)
+    }
+
+    fun disconnect() { main.post { disconnectNow() } }
+
+    private fun disconnectNow(keepService: Boolean = false) {
+        wantOnline = false
+        main.removeCallbacks(retry)
+        main.removeCallbacks(networkRetry)
+        lastError = ""
+        gen++
+        conn?.disconnect()
+        conn = null
+        goOffline("")
+        if (!keepService) LinkService.stop(app)
     }
 
     private val retry = Runnable { if (wantOnline && state != State.ONLINE) startAttempt() }
 
-    private fun startAttempt() {
+    private val networkRetry = Runnable {
+        if (wantOnline && state != State.ONLINE) startAttempt(tryLocal = true)
+    }
+
+    private fun startAttempt(tryLocal: Boolean = false) {
         main.removeCallbacks(retry)
+        main.removeCallbacks(networkRetry)
+        val id = targetPc?.fingerprint.orEmpty()
+        val now = android.os.SystemClock.elapsedRealtime()
+        val remaining = if (pin == null) relayDelays.remaining(id, now) else 0L
+        if (remaining > 0) {
+            val allowDirect = tryLocal && Prefs.relayFor(id).let {
+                !it.enabled || !it.only && LocalNetwork.hasLocalRoute(host)
+            }
+            if (!allowDirect) {
+                lastError = relayDelays.explanation(id, now)
+                updateLinkState(State.CONNECTING)
+                main.postDelayed(retry, remaining)
+                return
+            }
+        }
+        lastError = ""
         attemptStarted = android.os.SystemClock.elapsedRealtime()
         gen++
         conn?.disconnect()
@@ -150,7 +251,7 @@ object Hub {
         conn = c
         updateLinkState(State.CONNECTING)
 
-        val saved = targetPc ?: Prefs.pcByHost(host)
+        val saved = targetPc
         val usePin = pin
         val mode: Int
         val secret: ByteArray
@@ -160,6 +261,7 @@ object Hub {
                 wantOnline = false
                 conn = null
                 goOffline("Нужен полный код сопряжения из окна PocketLink на ПК")
+                LinkService.stop(app)
                 return
             }
             fingerprint = usePin.substringAfter('.').lowercase()
@@ -171,26 +273,39 @@ object Hub {
                 lastError = "Для этого ПК нужен код сопряжения"
                 conn = null
                 goOffline(lastError)
+                LinkService.stop(app)
                 return
             }
             fingerprint = saved.fingerprint
             mode = Proto.AUTH_KEY; secret = Base64.decode(key, Base64.NO_WRAP)
         }
         activeFingerprint = fingerprint
-        c.connect(host, mode, secret, Prefs.deviceId, Prefs.deviceName, fingerprint)
+        c.connect(host, mode, secret, Prefs.deviceId, Prefs.deviceName, fingerprint, permitRelay = remaining == 0L)
     }
 
-    private fun scheduleRetry(reason: String) {
-        lastError = reason
+    private fun scheduleRetry(reason: String, previous: PcConnection?) {
         if (!wantOnline) { goOffline(reason); return }
+        val statusCode = previous?.relayRefusal ?: 0
+        val id = targetPc?.fingerprint.orEmpty()
+        val now = android.os.SystemClock.elapsedRealtime()
         attempt++
-        val delay = if (uiVisible || uploads.isNotEmpty()) minOf(350L * attempt, 3000L) else minOf(1000L * attempt, 12000L)
+        val delay = when {
+            previous?.attemptedRelay == true -> InternetPolicy.retry(attempt, statusCode, kotlin.random.Random.nextInt(1001)).also {
+                relayDelays.record(id, now, it, statusCode)
+            }
+            relayDelays.remaining(id, now) > 0 -> relayDelays.remaining(id, now)
+            uiVisible || uploads.isNotEmpty() -> minOf(350L * attempt, 3000L)
+            else -> minOf(1000L * attempt, 12000L)
+        }
+        lastError = if (statusCode in listOf(401, 403, 409, 429, 503) ||
+            previous?.attemptedRelay != true && relayDelays.remaining(id, now) > 0)
+            relayDelays.explanation(id, now).ifEmpty { reason } else reason
         updateLinkState(State.CONNECTING)
         main.removeCallbacks(retry)
         main.postDelayed(retry, delay)
         // Search immediately after the first failure; keep the pinned identity until authentication.
-        val now = android.os.SystemClock.elapsedRealtime()
-        if (pin == null && !discovering && now - lastDiscovery > 3000) {
+        if (pin == null && previous?.relayOnly != true && !discovering && now - lastDiscovery > 3000 &&
+            (previous?.attemptedRelay != true || LocalNetwork.hasLan())) {
             discovering = true; lastDiscovery = now
             work.execute { rediscover() }
         }
@@ -206,33 +321,36 @@ object Hub {
             if (found != null && targetPc === identity && wantOnline && state != State.ONLINE && found.host != host) {
                 host = found.host
                 // Never save an unauthenticated UDP advertisement as the trusted PC address.
-                startAttempt()
+                startAttempt(tryLocal = true)
             }
         }
     }
 
     fun foreground() {
         main.post {
+            if (wantOnline && !serviceAlive) LinkService.start(app)
             conn?.checkNow()
-            if (wantOnline && state != State.ONLINE && android.os.SystemClock.elapsedRealtime() - attemptStarted > 6000) startAttempt()
+            if (wantOnline && conn == null && state != State.ONLINE && android.os.SystemClock.elapsedRealtime() - attemptStarted > 6000) startAttempt(tryLocal = true)
             else autoConnectIfNeeded()
         }
     }
-    private fun networkChanged() {
+    private fun networkChanged(localChanged: Boolean) {
         main.post {
-            if (wantOnline) {
-                if (state == State.ONLINE) conn?.invalidate("Сеть изменилась, восстанавливаю связь")
-                main.removeCallbacks(retry); main.postDelayed(retry, 250)
-            }
-            else autoConnectIfNeeded()
+            if (!wantOnline) { autoConnectIfNeeded(); return@post }
+            // A VPN or mobile default-route change must not interrupt a working LAN session.
+            if (!localChanged && state == State.ONLINE && conn?.viaRelay != true) return@post
+            if (state == State.ONLINE) conn?.invalidate("Сеть изменилась, восстанавливаю связь")
+            main.removeCallbacks(retry)
+            main.removeCallbacks(networkRetry)
+            main.postDelayed(networkRetry, 350)
         }
     }
     fun connectForShare() {
         main.post {
             if (state == State.ONLINE) { conn?.checkNow(); return@post }
-            if (wantOnline) { if (android.os.SystemClock.elapsedRealtime() - attemptStarted > 4000) startAttempt(); return@post }
+            if (wantOnline) { if (conn == null && android.os.SystemClock.elapsedRealtime() - attemptStarted > 4000) startAttempt(tryLocal = true); return@post }
             val pc = Prefs.lastPc()
-            if (pc?.key != null) connect(pc.host, null) else toast("Сначала подключите ПК в настройках")
+            if (pc?.key != null) connectSaved(pc) else toast("Сначала подключите ПК в настройках")
         }
     }
 
@@ -256,6 +374,10 @@ object Hub {
             main.post {
                 if (!live()) return@post
                 attempt = 0
+                relayDelays.connected(activeFingerprint, conn?.viaRelay == true)
+                lastError = ""
+                main.removeCallbacks(retry)
+                main.removeCallbacks(networkRetry)
                 pcHost = host
                 updateLinkState(State.ONLINE)
                 sendHello()
@@ -268,9 +390,10 @@ object Hub {
             main.post {
                 if (!live()) return@post
                 Features.stop()
+                val previous = conn
                 conn = null
                 status = null
-                scheduleRetry(reason)
+                scheduleRetry(reason,previous)
             }
         }
 
@@ -282,7 +405,7 @@ object Hub {
                 val msg = when (reason) {
                     Proto.FAIL_UNKNOWN -> {
                         // ПК забыл этот телефон: старый ключ бесполезен
-                        (targetPc ?: Prefs.pcByHost(host))?.let { it.key = null; Prefs.savePc(it) }
+                        targetPc?.takeIf { pin == null }?.let { it.key = null; Prefs.savePc(it) }
                         "ПК не знает этот телефон: введите код сопряжения заново"
                     }
                     Proto.FAIL_PAIRING_OFF -> "На ПК выключены новые сопряжения"
@@ -315,7 +438,12 @@ object Hub {
         }
 
         override fun onTransfer(t: Transfer) {
-            if (!live()) return
+            if (!live()) {
+                // Storage may finish after a reconnect. Never replace a newer offer with the old job.
+                if (t.id.startsWith("d") && synchronized(transferMap) { transferMap[t.id] === t }) emit("transfer",t)
+                return
+            }
+            if (t.id.startsWith("u") && !uploads.containsKey(t.id.substring(1))) return
             if (t.id.startsWith("u") && t.state == "done") {
                 val id = t.id.substring(1); uploads.remove(id); uploadRetries.remove(id); work.execute { outbox.remove(id) }
             } else if (t.id.startsWith("u") && t.state == "failed") {
@@ -323,14 +451,7 @@ object Hub {
                 val count = uploadRetries.merge(id, 1) { a,b -> a+b } ?: 1
                 main.postDelayed({ if (live() && wantOnline) uploads[id]?.let { resumeUpload(it) } }, minOf(1500L * count, 30000L))
             }
-            synchronized(transferMap) {
-                transferMap[t.id] = t
-                while (transferMap.size > 40) {
-                    val k = transferMap.keys.first()
-                    transferMap.remove(k)
-                }
-            }
-            emit("transfer", t)
+            publishTransfer(t)
         }
 
         override fun openIncomingFile(name: String, size: Long): IncomingTarget? = IncomingStorage.open(app, name)
@@ -346,6 +467,8 @@ object Hub {
         .put("dark", Prefs.themeMode == "dark" || Prefs.themeMode == "system" && (app.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES)
 
     fun sendAppearance() { send(appearanceJson().put("t", "appearance.set")) }
+    fun moduleCapabilities()=JSONObject().also{o->Modules.all.forEach{o.put(it.id,Modules.enabled(app,it.id))}}
+    fun sendCapabilities(){send(JSONObject().put("t","capabilities").put("modules",moduleCapabilities()).put("perms",Features.permsJson()))}
 
     private fun sendHello() {
         val bat = Features.batteryJson()
@@ -356,6 +479,7 @@ object Hub {
                 .put("appearance", appearanceJson())
                 .put("battery", bat)
                 .put("perms", Features.permsJson())
+                .put("modules",moduleCapabilities())
         )
     }
 
@@ -366,6 +490,7 @@ object Hub {
                 if (g != gen) return@post
                 m.optJSONObject("allow")?.let { allow = it }
                 m.optJSONArray("commands")?.let { commands = it }
+                receiveModules(m)
                 emit("config")
                 for (upload in uploads.values) resumeUpload(upload)
             }
@@ -385,13 +510,21 @@ object Hub {
                 }
                 send(JSONObject().put("t", "clip.applied").put("id", m.optInt("id")).put("ok", ok))
             }
+            "session.disconnect" -> main.post { if (g == gen) disconnect() }
             "clip.pc.result" -> main.post { if (g == gen) toast(m.optString("message")) }
             "clip.ack" -> main.post {
                 if (g == gen && pendingClipboard.remove(m.optInt("id"))) {
                     toast(if (m.optBoolean("ok")) "Получено на ПК" else "Не удалось записать в буфер ПК")
                 }
             }
-            "denied" -> main.post { if (g == gen) toast(deniedText(m.optString("what"))) }
+            "fs.error" -> main.post { if (g == gen) toast(m.optString("message").take(180)) }
+            "denied" -> main.post {
+                if (g != gen) return@post
+                // Pending screens and foreground services must be able to stop waiting immediately.
+                for (o in observers) o.onHub("json", m)
+                // Отказ мыши показывается на активном пульте или экране с пояснением.
+                if (m.optString("what") != "mouse") toast(deniedText(m.optString("what")))
+            }
             "ping" -> main.post {
                 if (g == gen) {
                     val txt = m.optString("msg").ifEmpty { "Ping с ПК" }
@@ -400,13 +533,19 @@ object Hub {
             }
             else -> {
                 // функции телефона; остальное (fs.list, apps.list, proc.list, screen.info…) отдаём экранам
-                if (!Features.handle(m)) emit("json", m)
+                if (!Features.handle(m)) main.post {
+                    if (g == gen) for (o in observers) o.onHub("json",m)
+                }
                 else if (t == "share.text") emit("json", m)
             }
         }
     }
 
     private fun deniedText(what: String) = when (what) {
+        "microphone" -> "На ПК запрещён микрофон для этого телефона"
+        "camera" -> "На ПК запрещена камера для этого телефона"
+        "desktop" -> "На ПК отключён мониторинг"
+        "mirror" -> "На ПК отключено управление телефоном"
         "keyboard" -> "На ПК запрещены мышь и клавиатура"
         "files" -> "На ПК запрещён доступ к файлам"
         "power" -> "На ПК запрещено управление питанием"
@@ -421,12 +560,13 @@ object Hub {
         pcOs = m.optString("os")
         m.optJSONObject("allow")?.let { allow = it }
         m.optJSONArray("commands")?.let { commands = it }
+        receiveModules(m)
         val ml = mutableListOf<String>()
         m.optJSONArray("mac")?.let { a ->
             for (i in 0 until a.length()) a.optJSONObject(i)?.optString("mac")?.takeIf { it.isNotEmpty() }?.let { ml += it }
         }
         macs = ml
-        val prev = targetPc ?: Prefs.pcByHost(host) ?: Prefs.pcs().firstOrNull { it.name == pcName }
+        val prev = targetPc?.takeIf { it.fingerprint == activeFingerprint }
         val key = m.optString("key").ifEmpty { prev?.key }
         val fingerprint = activeFingerprint.takeIf { it.length == 64 } ?: return
         targetPc = SavedPc(host, pcName, key, ml, fingerprint)
@@ -469,11 +609,33 @@ object Hub {
 
     // ---------- файлы ----------
 
-    fun sendUri(uri: Uri, relativeName: String? = null): Boolean {
-        val destination = targetPc?.fingerprint ?: pin?.substringAfter('.')?.takeIf { it.length == 64 } ?: Prefs.lastPc()?.fingerprint
+    fun shareDestination(): String? {
+        val id = if (wantOnline) targetPc?.fingerprint ?: pin?.substringAfter('.')
+            else Prefs.lastPc()?.takeIf { it.key != null }?.fingerprint
+        return id?.lowercase()?.takeIf { it.length == 64 }
+    }
+
+    fun sendUri(uri: Uri, relativeName: String? = null, destination: String? = shareDestination()): Boolean {
         if (destination == null) { toast("Сначала подключите ПК в настройках"); return false }
+        if (destination != shareDestination()) {
+            toast("Выбран другой ПК. Отправка остановлена.")
+            return false
+        }
+        val stageId = "prepare-" + java.util.UUID.randomUUID()
+        val stage = Transfer(stageId, false, relativeName ?: uri.lastPathSegment?.substringAfterLast('/') ?: "Файл", 0).apply {
+            state = "preparing"
+        }
+        synchronized(transferMap) {
+            if (transferMap.values.count { it.state == "preparing" } + uploads.size >= 128) {
+                toast("Очередь отправки заполнена. Дождитесь окончания передачи.")
+                return false
+            }
+            transferMap[stageId] = stage
+        }
+        emit("transfer",stage)
         connectForShare()
-        work.execute {
+        preparation.execute {
+            if (stage.state == "cancelled") return@execute
             val power = TransferPower.acquire()
             try {
                 val cr = app.contentResolver
@@ -483,40 +645,95 @@ object Hub {
                         it.getString(0)?.let { n -> name = n }
                     }
                 } }
-                val item = outbox.enqueue(relativeName ?: name, destination) { cr.openInputStream(uri) }
+                var reported = 0L
+                val item = outbox.enqueueChecked(relativeName ?: name, destination, { size ->
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (now - reported >= 300) {
+                        stage.done = size
+                        reported = now
+                        emit("transfer",stage)
+                    }
+                    stage.state != "cancelled"
+                }) { cr.openInputStream(uri) }
                 val upload = Upload(item.id, Uri.fromFile(item.file), item.name, item.size, item.hash, item.fingerprint)
-                uploads[item.id] = upload
-                main.post { showQueued(upload); resumeUpload(upload) }
+                // Keep the staging row (and its cancel button) until its replacement is ready.
+                // Reconnect must never see an upload before the corresponding queued row exists.
+                main.post {
+                    val cancelled = synchronized(transferMap) {
+                        if (stage.state == "cancelled") true else {
+                            transferMap.remove(stageId)
+                            uploads[item.id] = upload
+                            showQueued(upload)
+                            false
+                        }
+                    }
+                    if (cancelled) work.execute { outbox.remove(item.id) }
+                    else resumeUpload(upload)
+                }
             } catch (e: Exception) {
-                toast(e.message ?: "Не удалось поставить файл в очередь")
+                val reason = when {
+                    e is SecurityException -> "Android не дал прочитать файл. Выберите его заново через системное меню."
+                    e is java.io.FileNotFoundException -> "Файл перемещён или недоступен. Проверьте источник."
+                    e.message?.startsWith("Недостаточно места") == true -> "Недостаточно места для очереди отправки."
+                    else -> "Не удалось прочитать файл. Проверьте доступ и свободное место."
+                }
+                synchronized(transferMap) {
+                    if (stage.state == "cancelled") return@execute
+                    transferMap.remove(stageId)
+                    publishTransfer(Transfer("error-" + java.util.UUID.randomUUID(), false, stage.name, 0).apply {
+                        state = "unreadable"
+                        detail = reason
+                    })
+                }
+                toast(reason)
             } finally { TransferPower.release(power) }
         }
         return true
     }
 
+    private fun publishTransfer(t: Transfer) {
+        synchronized(transferMap) {
+            transferMap[t.id] = t
+            // The outbox holds up to 128 files. Its active entries must stay accessible.
+            while (transferMap.size > 40) {
+                val old = transferMap.entries.firstOrNull {
+                    it.value.state in listOf("done","cancelled","unreadable") ||
+                        (it.value.state == "failed" && !uploads.containsKey(it.key.removePrefix("u")))
+                } ?: break
+                transferMap.remove(old.key)
+            }
+        }
+        emit("transfer", t)
+    }
+
     private fun showQueued(upload: Upload) {
+        if (uploads[upload.id] !== upload) return
         val transfer = Transfer("u" + upload.id, false, upload.name, upload.size).apply { state = "queued" }
-        synchronized(transferMap) { transferMap[transfer.id] = transfer }
-        emit("transfer", transfer)
+        publishTransfer(transfer)
     }
 
     private fun resumeUpload(upload: Upload) {
-        if (activeFingerprint != upload.fingerprint || !can("files")) return
+        if (uploads[upload.id] !== upload || activeFingerprint != upload.fingerprint || !can("files")) return
         conn?.takeIf { it.isConnected }?.upload(upload.id, upload.name, upload.size, upload.hash) {
             app.contentResolver.openInputStream(upload.uri)
         }
     }
 
     fun cancelUpload(transferId: String) {
+        if (transferId.startsWith("prepare-")) {
+            synchronized(transferMap) { transferMap[transferId]?.state = "cancelled" }
+            emit("transfer")
+            return
+        }
         if (transferId.startsWith("d")) { conn?.cancelDownload(transferId.substring(1)); return }
         if (!transferId.startsWith("u")) return
         val id = transferId.substring(1)
-        uploads.remove(id)
+        val owner = uploads.remove(id)
         uploadRetries.remove(id)
         synchronized(transferMap) { transferMap[transferId]?.state = "cancelled" }
         emit("transfer")
         work.execute { outbox.remove(id) }
-        conn?.cancelUpload(id)
+        if (owner != null && activeFingerprint == owner.fingerprint) conn?.cancelUpload(id)
     }
 
     fun retryUpload(transferId: String) {
@@ -525,7 +742,7 @@ object Hub {
         resumeUpload(upload)
     }
 
-    fun sendFolder(tree: Uri) {
+    fun sendFolder(tree: Uri, destination: String) {
         work.execute {
             try {
                 val resolver = app.contentResolver
@@ -533,28 +750,33 @@ object Hub {
                 val pending = java.util.ArrayDeque<Pair<String, String>>()
                 pending.add(rootId to "")
                 var count = 0
-                while (pending.isNotEmpty() && count < 2000) {
+                var skippedFolders = false
+                while (pending.isNotEmpty()) {
                     val (parent, prefix) = pending.removeFirst()
-                    if (prefix.count { it == '/' } > 14) continue
+                    if (prefix.count { it == '/' } > 14) { skippedFolders = true; continue }
                     val children = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(tree, parent)
-                    resolver.query(children, arrayOf(
+                    val result = resolver.query(children, arrayOf(
                         android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                         android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,
                         android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE
-                    ), null, null, null)?.use { cursor ->
-                        while (cursor.moveToNext() && count < 2000) {
+                    ), null, null, null) ?: throw java.io.IOException("No folder listing")
+                    result.use { cursor ->
+                        while (cursor.moveToNext()) {
                             val id = cursor.getString(0)
                             val name = prefix + cursor.getString(1).replace('/', '_').replace('\\', '_')
                             if (cursor.getString(2) == android.provider.DocumentsContract.Document.MIME_TYPE_DIR) pending.add(id to "$name/")
                             else {
+                                if (count >= 2000 || !sendUri(android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, id), name, destination)) {
+                                    toast("Отправка папки остановлена. Принято файлов: $count. Остальные не добавлены.")
+                                    return@execute
+                                }
                                 count++
-                                sendUri(android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, id), name)
                             }
                         }
                     }
                 }
-                toast("Файлов в очереди: $count")
-            } catch (_: Exception) { toast("Не удалось прочитать выбранную папку") }
+                toast(if (skippedFolders) "Принято файлов: $count. Слишком глубокие подпапки пропущены." else "Принято на подготовку: $count")
+            } catch (_: Exception) { toast("Не удалось прочитать всю папку. Проверьте очередь передач.") }
         }
     }
 
@@ -569,30 +791,35 @@ object Hub {
     // ---------- Wake-on-LAN ----------
 
     fun wake(pc: SavedPc) {
+        if(WakeHelpers.tryWake(pc))return
         work.execute {
             var sent = 0
+            var validMacs=0
             for (mac in pc.macs) {
                 val bytes = parseMac(mac) ?: continue
+                validMacs++
                 val pkt = ByteArray(6 + 16 * 6)
                 for (i in 0 until 6) pkt[i] = 0xFF.toByte()
                 for (i in 0 until 16) System.arraycopy(bytes, 0, pkt, 6 + i * 6, 6)
                 try {
+                    var written=false
                     DatagramSocket().use { s ->
+                        LocalNetwork.bind(s)
                         s.broadcast = true
                         for (port in intArrayOf(9, 7)) {
-                            s.send(DatagramPacket(pkt, pkt.size, InetAddress.getByName("255.255.255.255"), port))
+                            for(address in LocalNetwork.broadcasts())runCatching{s.send(DatagramPacket(pkt,pkt.size,address,port));written=true}
                         }
                     }
-                    sent++
+                    if(written)sent++
                 } catch (_: Exception) { }
             }
-            toast(if (sent > 0) "Сигнал включения отправлен" else "Нет сохранённых MAC-адресов ПК: подключитесь к нему хотя бы раз")
+            toast(if(sent>0)"Сигнал включения отправлен; запуск ПК не подтверждён" else if(validMacs>0)"Не удалось отправить сигнал по локальной сети. Проверьте Wi-Fi или сервер включения" else "Нет сохранённых MAC-адресов ПК: подключитесь к нему хотя бы раз")
         }
     }
 
     private fun parseMac(s: String): ByteArray? {
         val parts = s.split('-', ':').filter { it.isNotEmpty() }
-        if (parts.size != 6) return null
+        if (parts.size != 6||parts.any{!it.matches(Regex("[0-9a-fA-F]{2}"))}) return null
         return try { ByteArray(6) { parts[it].toInt(16).toByte() } } catch (_: Exception) { null }
     }
 }

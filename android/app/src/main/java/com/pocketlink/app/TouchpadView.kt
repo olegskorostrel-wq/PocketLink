@@ -22,6 +22,7 @@ import kotlin.math.min
 class TouchpadView(context: Context) : View(context) {
 
     interface Callbacks {
+        fun beginGesture(): Boolean = true
         fun onMove(dx: Int, dy: Int)
         fun onScroll(dx: Int, dy: Int)
         fun onButton(button: Int, down: Boolean)
@@ -34,7 +35,6 @@ class TouchpadView(context: Context) : View(context) {
 
     private val density = resources.displayMetrics.density
     private val slop = 6f * density
-    private val tapMaxMs = 220L
     private val dragWindowMs = 260L
 
     private var tracking = false
@@ -50,7 +50,6 @@ class TouchpadView(context: Context) : View(context) {
 
     private var downX = 0f
     private var downY = 0f
-    private var downT = 0L
     private var moved = false
     private var maxPointers = 0
     private var scrolled = false
@@ -60,10 +59,17 @@ class TouchpadView(context: Context) : View(context) {
     private var lastTapUpT = 0L
     private var lastTapX = 0f
     private var lastTapY = 0f
+    private var dragCandidate = false
     private var dragging = false
     private var twoFingerDrag = false
     private val oneFingerHold = Runnable {
-        if (tracking && maxPointers == 1 && !moved && !dragging) { dragging = true; moved = true; callbacks?.onButton(0, true); performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS) }
+        if (tracking && maxPointers == 1 && !moved && !dragging) {
+            dragging = true
+            moved = true
+            callbacks?.onButton(0, true)
+            performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+            invalidate()
+        }
     }
     private val holdToDrag = Runnable {
         if (tracking && !moved && !scrolled && !dragging && maxPointers == 2) {
@@ -71,6 +77,7 @@ class TouchpadView(context: Context) : View(context) {
             twoFingerDrag = true
             moved = true
             callbacks?.onButton(0, true)
+            invalidate()
         }
     }
 
@@ -82,51 +89,70 @@ class TouchpadView(context: Context) : View(context) {
     }
     private val rect = android.graphics.RectF()
 
+    private val grid = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val pointer = context.getDrawable(R.drawable.ic_touchpad)?.mutate()
+
     override fun onDraw(canvas: Canvas) {
         surface.color = T.panel
-        border.color = T.line
+        border.color = if (tracking) T.accent else T.line
         val radius = 22f * density
         val inset = border.strokeWidth / 2f
         rect.set(inset, inset, width - inset, height - inset)
         canvas.drawRoundRect(rect, radius, radius, surface)
         canvas.drawRoundRect(rect, radius, radius, border)
 
-        val grid = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = T.line; alpha = 130 }
+        grid.color = T.line
+        grid.alpha = 130
         val step = 22f * density
         var x = step
         while (x < width) { var y = step; while (y < height) { canvas.drawCircle(x, y, density, grid); y += step }; x += step }
         val cy = height / 2f
-        val pointer = context.getDrawable(R.drawable.ic_pointer)?.mutate()
+        if (height < 96 * density || width < 150 * density) {
+            pointer?.setTint(T.accent)
+            val size = minOf(16f * density, cy, width / 2f)
+            pointer?.setBounds((width/2f-size).toInt(), (cy-size).toInt(), (width/2f+size).toInt(), (cy+size).toInt())
+            pointer?.draw(canvas)
+            return
+        }
         pointer?.setTint(T.accent)
         pointer?.setBounds((width / 2f - 16 * density).toInt(), (cy - 46 * density).toInt(), (width / 2f + 16 * density).toInt(), (cy - 14 * density).toInt())
         pointer?.draw(canvas)
-        hint.color = T.muted
+        hint.color = if (dragging) T.accent else T.text
         hint.typeface = UI_MEDIUM
-        canvas.drawText("Сенсорная панель", width / 2f, cy + 20 * density, hint)
+        canvas.drawText(if (dragging) "Перетаскивание" else "Сенсорная панель", width / 2f, cy + 16 * density, hint)
+        hint.color = T.muted
         hint.typeface = android.graphics.Typeface.DEFAULT
-        canvas.drawText("Тап — ЛКМ · два пальца — ПКМ · удержание — выделить", width / 2f, cy + 42 * density, hint)
+        val tap = if (dragging) "Отпустите палец для завершения" else "Касание — ЛКМ · два пальца — ПКМ"
+        val hold = "Удержание — перетаскивание"
+        if (hint.measureText(tap) <= width - 16*density) canvas.drawText(tap,width/2f,cy+36*density,hint)
+        if (!dragging && height >= 130*density && hint.measureText(hold) <= width-16*density)
+            canvas.drawText(hold,width/2f,cy+54*density,hint)
     }
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (!tracking && e.actionMasked != MotionEvent.ACTION_DOWN) return true
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                if (tracking) cancelGesture()
+                if (callbacks?.beginGesture() == false) { lastTapUpT = 0; return true }
                 parent?.requestDisallowInterceptTouchEvent(true)
-                downX = e.x; downY = e.y; downT = e.eventTime
+                downX = e.x; downY = e.y
                 moved = false; scrolled = false; cursorLocked = false; scrollDist = 0f
                 removeCallbacks(oneFingerHold)
                 postDelayed(oneFingerHold, android.view.ViewConfiguration.getLongPressTimeout().toLong())
                 maxPointers = 1
                 resetTracking(e.x, e.y, e.eventTime)
-                val nearLastTap = e.eventTime - lastTapUpT < dragWindowMs &&
+                // A second DOWN can still become a two-finger scroll, a right click or CANCEL.
+                // Press only after the finger moves far enough to actually start dragging.
+                dragCandidate = lastTapUpT > 0 && e.eventTime - lastTapUpT in 0 until dragWindowMs &&
                     hypot(e.x - lastTapX, e.y - lastTapY) < slop * 4
-                if (nearLastTap) {
-                    dragging = true
-                    callbacks?.onButton(0, true)
-                }
+                lastTapUpT = 0
+                invalidate()
             }
 
             MotionEvent.ACTION_POINTER_DOWN -> {
+                dragCandidate = false
                 removeCallbacks(oneFingerHold)
                 maxPointers = maxOf(maxPointers, e.pointerCount)
                 if (e.pointerCount == 2) {
@@ -135,10 +161,7 @@ class TouchpadView(context: Context) : View(context) {
                     accScrollX = 0f; accScrollY = 0f
                     if (!dragging && !moved) postDelayed(holdToDrag, 380L)
                 } else {
-                    removeCallbacks(oneFingerHold)
-                removeCallbacks(oneFingerHold)
-        removeCallbacks(holdToDrag)
-                    if (twoFingerDrag) stopDrag()
+                    cancelGesture()
                 }
             }
 
@@ -161,12 +184,14 @@ class TouchpadView(context: Context) : View(context) {
             }
 
             MotionEvent.ACTION_UP -> {
+                removeCallbacks(oneFingerHold)
                 removeCallbacks(holdToDrag)
                 if (dragging) {
                     stopDrag()
-                    lastTapUpT = 0L
-                } else if (!moved && !scrolled && e.eventTime - downT < tapMaxMs) {
-                    if (maxPointers == 1) {
+                } else if (!moved && !scrolled) {
+                    // Долгое нажатие само переводит жест в dragging. Второй, более
+                    // короткий таймер оставлял «мёртвый» интервал перед удержанием.
+                    if (maxPointers == 1 && hypot(e.x - downX, e.y - downY) < slop) {
                         callbacks?.onButton(0, true)
                         callbacks?.onButton(0, false)
                         lastTapUpT = e.eventTime
@@ -177,22 +202,27 @@ class TouchpadView(context: Context) : View(context) {
                     }
                 }
                 tracking = false
+                invalidate()
             }
 
-            MotionEvent.ACTION_CANCEL -> {
-                removeCallbacks(holdToDrag)
-                stopDrag()
-                tracking = false
-            }
+            MotionEvent.ACTION_CANCEL -> cancelGesture()
         }
         return true
     }
 
-    override fun onDetachedFromWindow() {
-        // если экран закрыли во время перетаскивания, ЛКМ на ПК не должна остаться зажатой
+    internal fun cancelGesture() {
+        removeCallbacks(oneFingerHold)
         removeCallbacks(holdToDrag)
         stopDrag()
         tracking = false
+        dragCandidate = false
+        lastTapUpT = 0
+        accX = 0f; accY = 0f
+        invalidate()
+    }
+
+    override fun onDetachedFromWindow() {
+        cancelGesture()
         super.onDetachedFromWindow()
     }
 
@@ -200,6 +230,7 @@ class TouchpadView(context: Context) : View(context) {
         if (dragging) callbacks?.onButton(0, false)
         dragging = false
         twoFingerDrag = false
+        invalidate()
     }
 
     private fun centerX(e: MotionEvent) = (e.getX(0) + e.getX(1)) / 2f
@@ -217,8 +248,15 @@ class TouchpadView(context: Context) : View(context) {
             // небольшая «мёртвая зона», чтобы дрожание пальца при тапе не сдвигало курсор
             if (hypot(x - downX, y - downY) < slop && !dragging) return
             moved = true
-            lastX = x; lastY = y; lastT = t
-            return
+            removeCallbacks(oneFingerHold)
+            if (dragCandidate && !dragging) {
+                dragging = true
+                callbacks?.onButton(0, true)
+                invalidate()
+            } else {
+                lastX = x; lastY = y; lastT = t
+                return
+            }
         }
         val dtMs = (t - lastT).coerceAtLeast(1L)
         val dxDp = (x - lastX) / density

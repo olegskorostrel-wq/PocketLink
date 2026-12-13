@@ -1,0 +1,11 @@
+{
+  "name": "pocketlink-relay",
+  "private": true,
+  "version": "1.3.1",
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node check-room.mjs && node check.mjs --registered && node check-guard.mjs"
+  },
+  "dependencies": { "ws": "8.23.2" }
+}

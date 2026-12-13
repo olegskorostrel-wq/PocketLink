@@ -40,12 +40,17 @@ class MixerPage(act: MainActivity) : Page(act) {
             val item = items.optJSONObject(index) ?: continue
             val panel = card(act, 12)
             panel.addView(tv(act, item.optString("name"), 16f, T.text, true))
+            val outputName = item.optString("deviceName").ifBlank {
+                (0 until (outputs?.length() ?: 0)).mapNotNull { outputs?.optJSONObject(it) }
+                    .firstOrNull { it.optString("id") == item.optString("device") }?.optString("name") ?: ""
+            }
+            if (outputName.isNotBlank()) panel.addView(muted(act, outputName, 12f))
             val label = tv(act, item.optInt("volume").toString() + "%", 13f)
             val bar = SeekBar(act).apply {
                 max = 100
                 progress = item.optInt("volume")
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                    override fun onProgressChanged(s: SeekBar, p: Int, fromUser: Boolean) { label.text = "$p%" }
+                    override fun onProgressChanged(s: SeekBar, p: Int, fromUser: Boolean) { label.text = label.context.getString(R.string.volume_percent, p) }
                     override fun onStartTrackingTouch(s: SeekBar) {}
                     override fun onStopTrackingTouch(s: SeekBar) {
                         Hub.send("mixer.set", "device" to item.optString("device"), "id" to item.optString("id"), "volume" to s.progress, "muted" to false)

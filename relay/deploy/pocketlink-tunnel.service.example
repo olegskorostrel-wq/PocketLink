@@ -1,0 +1,27 @@
+[Unit]
+Description=PocketLink dedicated outbound tunnel
+Wants=network-online.target pocketlink-relay.service
+After=network-online.target pocketlink-relay.service
+
+[Service]
+Type=simple
+User=pocketlink-tunnel
+Group=pocketlink-tunnel
+ExecStart=/usr/bin/cloudflared tunnel --no-autoupdate --config /etc/pocketlink-tunnel/config.yml run
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+CapabilityBoundingSet=
+LimitCORE=0
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

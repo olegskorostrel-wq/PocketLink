@@ -18,6 +18,30 @@ class FilesPage(act: MainActivity) : Page(act) {
     private val seg = Segmented(act, listOf("Файлы ПК", "Передачи", "Буфер")) { setMode(it) }
     private val body = android.widget.FrameLayout(act)
     private val browser = vbox(act)
+    private val filter: android.widget.EditText = input(act,"Поиск в этой папке").apply {
+        setSingleLine()
+        imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+        visibility = View.GONE
+        addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s:CharSequence?, start:Int, count:Int, after:Int) {}
+            override fun onTextChanged(s:CharSequence?, start:Int, before:Int, count:Int) {}
+            override fun afterTextChanged(s:android.text.Editable?) {
+                pageStart = 0
+                browser.removeCallbacks(applyFilter)
+                browser.postDelayed(applyFilter,160)
+            }
+        })
+    }
+    private val applyFilter: Runnable = Runnable {
+        if (mode == 0 && filter.isShown) renderBrowser()
+    }
+    private val heading = pageHeading(act, "Файлы")
+    private val nearby = actionRow(act, "Передать на другой телефон", "Рядом · без интернета") { Modules.open(act,"nearby") }
+    private fun compactSearch(active: Boolean) {
+        val visibility = if (active) View.GONE else View.VISIBLE
+        heading.visibility = visibility
+        nearby.visibility = visibility
+    }
     private val transfers = vbox(act)
     private val clip = vbox(act)
     private var path = ""
@@ -26,13 +50,27 @@ class FilesPage(act: MainActivity) : Page(act) {
     private var roots: List<JSONObject> = emptyList()
     private var error = ""
     private var loaded = false
+    private var shown = false
+    private var listConnection: PcConnection? = null
+    private var requestedPath: String? = null
+    private var listRequest = ""
+    private var limited = false
+    private var pageStart = 0
+    private val pageSize = 80
+    private var confirm: AlertDialog? = null
+    private val listTimeout = Runnable {
+        if (shown && requestedPath != null) showListFailure("ПК не ответил. Проверьте соединение и повторите.")
+    }
     private var lastClip = ""
     private var mode = 0
     fun openTransfers() { setMode(1) }
+    fun openClipboard() { setMode(2) }
 
     override val root: View = vbox(act).also { r ->
-        r.addView(pageHeading(act, "Файлы"), lp(l = 12, r = 12, ctx = act))
+        r.addView(heading, lp(l = 12, r = 12, ctx = act))
+        r.addView(nearby, lp(l = 12, r = 12, b = 8, ctx = act))
         r.addView(seg.view, lp(l = 12, r = 12, b = 8, ctx = act))
+        r.addView(filter,lp(l=12,r=12,b=6,ctx=act))
         for (v in listOf(browser, transfers, clip)) {
             val sv = ScrollView(act).apply { isFillViewport = true; addView(v) }
             body.addView(sv)
@@ -42,48 +80,143 @@ class FilesPage(act: MainActivity) : Page(act) {
     }
 
     private fun setMode(i: Int) {
+        if (mode == 1 && i != 1) stopRateUpdates()
+        if (i != 0) {
+            clearRequest()
+            if (filter.hasFocus()) {
+                act.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                    .hideSoftInputFromWindow(filter.windowToken, 0)
+            }
+            filter.clearFocus()
+            filter.visibility = View.GONE
+            compactSearch(false)
+        }
         mode = i
         seg.select(i)
         for (c in 0 until body.childCount) body.getChildAt(c).visibility = if (c == i) View.VISIBLE else View.GONE
         when (i) {
-            0 -> { renderBrowser(); if (!loaded && Hub.state == Hub.State.ONLINE && Hub.can("files")) list("") }
+            0 -> {
+                if (shown && listConnection !== Hub.conn) clearFolder()
+                if (shown && !loaded && requestedPath == null && Hub.state == Hub.State.ONLINE && Hub.can("files")) list("")
+                else renderBrowser()
+            }
             1 -> renderTransfers()
             2 -> renderClip()
         }
     }
 
+    private fun clearRequest() {
+        Hub.main.removeCallbacks(listTimeout)
+        listRequest = ""
+        requestedPath = null
+    }
+
+    private fun clearFolder() {
+        clearRequest()
+        confirm?.dismiss()
+        confirm = null
+        listConnection = null
+        loaded = false
+        path = ""
+        parent = null
+        error = ""
+        items = emptyList()
+        roots = emptyList()
+        limited = false
+        pageStart = 0
+        filter.clearFocus()
+        if (filter.text.isNotEmpty()) filter.setText("")
+        browser.removeCallbacks(applyFilter)
+        browser.removeAllViews()
+        compactSearch(false)
+    }
+
+    private fun showListFailure(message: String) {
+        clearRequest()
+        error = message
+        renderBrowser()
+    }
+
     private fun list(p: String) {
-        Hub.send(JSONObject().put("t", "fs.list").put("path", p))
+        if (!shown || Hub.state != Hub.State.ONLINE || !Hub.can("files")) return
+        val session = Hub.conn ?: return
+        if (p.isNotEmpty() && listConnection !== session) return
+        clearRequest()
+        listConnection = session
+        requestedPath = p
+        listRequest = java.util.UUID.randomUUID().toString()
+        error = ""
+        Hub.main.postDelayed(listTimeout, 12000)
+        session.sendJson(JSONObject().put("t","fs.list").put("path",p).put("requestId",listRequest))
+        renderBrowser()
+    }
+
+    fun goUp(): Boolean {
+        if (mode != 0 || !shown) return false
+        if (filter.text.isNotEmpty()) {
+            filter.setText("")
+            filter.clearFocus()
+        } else if (requestedPath != null && loaded) {
+            clearRequest()
+            renderBrowser()
+        } else if (path.isNotEmpty()) list(parent ?: "")
+        else return false
+        return true
     }
 
     // ---------- проводник ----------
 
     private fun renderBrowser() {
+        browser.removeCallbacks(applyFilter)
         browser.removeAllViews()
+        val searchable = loaded && path.isNotEmpty() && Hub.state == Hub.State.ONLINE && Hub.can("files")
+        filter.visibility = if (searchable) View.VISIBLE else View.GONE
+        (browser.parent as? ScrollView)?.scrollTo(0,0)
         if (Hub.state != Hub.State.ONLINE) { browser.addView(emptyState(act, "Файлы твоего компьютера", "Подключи ПК, чтобы открыть папки и передавать файлы.", "Подключить") { act.showSettings() }); return }
         if (!Hub.can("files")) { browser.addView(muted(act, "На ПК запрещён доступ к файлам (Настройки → Разрешения)").apply { setPadding(0, act.dp(24), 0, 0) }); return }
 
+        val query = if (searchable) filter.text.toString().trim() else ""
+        compactSearch(query.isNotEmpty())
         val bar = hbox(act)
         bar.addView(iconBtn(act, R.drawable.ic_upload, 44, Color.WHITE, T.accent) { act.pickFiles() }, lp(-2, -2, r = 8, ctx = act))
         bar.addView(tv(act, if (path.isEmpty()) "Этот компьютер" else path, 13f, T.muted).apply {
             setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.START
         }, lp(0, weight = 1f))
         bar.addView(iconBtn(act, R.drawable.ic_refresh, 40) { list(path) })
-        browser.addView(bar, lp(t = 6, b = 6, ctx = act))
+        if (query.isEmpty()) browser.addView(bar, lp(t = 6, b = 6, ctx = act))
+        if (requestedPath != null) browser.addView(muted(act,"Открываю папку…"))
         if (error.isNotEmpty()) browser.addView(tv(act, error, 13f, T.danger))
+        if (limited) browser.addView(muted(act,"Показаны первые 2000 элементов. Поиск работает по этому списку."))
 
-        if (path.isNotEmpty()) {
+        if (path.isNotEmpty() && query.isEmpty()) {
             browser.addView(row(R.drawable.ic_folder, ".. (вверх)", "") { list(parent ?: "") })
-        } else {
+        } else if (path.isEmpty()) {
             for (r in roots) browser.addView(row(R.drawable.ic_folder, r.optString("n"), "быстрый доступ") { list(r.optString("p")) })
         }
-        for (e in items) {
+        val results = if (query.isEmpty()) items else items.filter { it.optString("n").contains(query,ignoreCase=true) }
+        if (query.isNotEmpty() && results.isEmpty()) browser.addView(muted(act,"В этой папке совпадений нет"))
+        if (pageStart >= results.size) pageStart = 0
+        val end = minOf(results.size,pageStart + pageSize)
+        if (results.size > pageSize) {
+            val pages = hbox(act)
+            pages.addView(btn(act,"Назад") { pageStart -= pageSize; renderBrowser() }.apply {
+                isEnabled = pageStart > 0
+                alpha = if (isEnabled) 1f else .45f
+            }, lp(0,weight=1f))
+            pages.addView(tv(act,"${pageStart+1}–$end из ${results.size}",12f,T.muted).apply { gravity=Gravity.CENTER }, lp(0,weight=1.5f))
+            pages.addView(btn(act,"Далее") { pageStart += pageSize; renderBrowser() }.apply {
+                isEnabled = end < results.size
+                alpha = if (isEnabled) 1f else .45f
+            }, lp(0,weight=1f))
+            browser.addView(pages,lp(t=8,b=8,ctx=act))
+        }
+        for (e in results.subList(pageStart, end)) {
             val dir = e.optBoolean("d")
             val p = e.optString("p")
             val name = e.optString("n")
             browser.addView(
-                row(if (dir) R.drawable.ic_folder else R.drawable.ic_files, name, if (dir) "" else fmtSize(e.optLong("s")),
-                    onLong = if (dir) null else ({ fileMenu(name, p) })) {
+                row(if (dir) R.drawable.ic_folder else R.drawable.ic_document, name, if (dir) "" else fmtSize(e.optLong("s")),
+                    onLong = if (dir) null else ({ confirmDownload(name,p,e.optLong("s")) })) {
                     if (dir) list(p) else confirmDownload(name, p, e.optLong("s"))
                 }
             )
@@ -106,48 +239,164 @@ class FilesPage(act: MainActivity) : Page(act) {
     }
 
     private fun confirmDownload(name: String, p: String, size: Long) {
-        AlertDialog.Builder(act).setTitle(name).setMessage("Скачать на телефон (${fmtSize(size)})?")
-            .setPositiveButton("Скачать") { _, _ -> download(p) }
-            .setNeutralButton("Открыть на ПК") { _, _ -> Hub.send(JSONObject().put("t", "fs.open").put("path", p)) }
+        val session = listConnection ?: return
+        fun valid() = shown && Hub.conn === session && Hub.state == Hub.State.ONLINE && Hub.can("files")
+        if (!valid()) return
+        confirm = AlertDialog.Builder(act).setTitle(name).setMessage("Скачать на телефон (${fmtSize(size)})?")
+            .setPositiveButton("Скачать") { _, _ ->
+                if (valid()) {
+                    session.sendJson(JSONObject().put("t", "fs.get").put("path", p))
+                    Hub.toast("Запрос отправлен. Статус появится в «Передачах»")
+                }
+            }.apply {
+                if (Hub.can("commands")) setNeutralButton("Открыть на ПК") { _, _ ->
+                    if (valid() && Hub.can("commands")) session.sendJson(JSONObject().put("t","fs.open").put("path",p))
+                }
+            }
             .setNegativeButton("Отмена", null).show()
-    }
-
-    private fun fileMenu(name: String, p: String) = confirmDownload(name, p, 0)
-
-    private fun download(p: String) {
-        Hub.send(JSONObject().put("t", "fs.get").put("path", p))
-        Hub.toast("Скачивание началось: вкладка «Передачи»")
     }
 
     // ---------- передачи ----------
 
+    private var displayed = emptyList<Pair<Transfer,String>>()
+    private val copiedSizes = mutableMapOf<Transfer,TextView>()
+    private val progressViews = mutableMapOf<Transfer,Pair<TextView,ProgressBar>>()
+    private class RateSample(var bytes: Long, var time: Long, var speed: Double = 0.0)
+    private val rates = mutableMapOf<Transfer, RateSample>()
+    private val rateViews = mutableMapOf<Transfer,TextView>()
+    private val rateTick = Runnable { updateRates() }
+
+    private fun stopRateUpdates() {
+        Hub.main.removeCallbacks(rateTick)
+        rates.clear()
+    }
+
+    private fun updateRates() {
+        Hub.main.removeCallbacks(rateTick)
+        if (!shown || mode != 1 || rateViews.isEmpty()) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        var pending = false
+        for ((t, label) in rateViews) {
+            val done = t.done
+            // Begin after the first positive offset so resumed bytes aren't counted twice.
+            if (done <= 0L || done >= t.size || t.state != "active") {
+                label.visibility = View.GONE
+                rates.remove(t)
+                continue
+            }
+            val sample = rates.getOrPut(t) { RateSample(done, now) }
+            val elapsed = now - sample.time
+            if (done < sample.bytes || elapsed >= 3000) {
+                sample.speed = 0.0
+                sample.time = now
+                sample.bytes = done
+            } else if (elapsed >= 600 && done > sample.bytes) {
+                val current = (done - sample.bytes) * 1000.0 / elapsed
+                sample.speed = if (sample.speed == 0.0) current else 0.6 * sample.speed + 0.4 * current
+                sample.time = now
+                sample.bytes = done
+            }
+            if (sample.speed > 0) {
+                val seconds = kotlin.math.ceil((t.size - done) / sample.speed).toLong()
+                val mbps = sample.speed / 1_000_000
+                val text = if (seconds < 60) act.getString(R.string.transfer_eta_short, mbps, seconds)
+                    else act.getString(R.string.transfer_eta, mbps, seconds / 60, seconds % 60)
+                if (label.text != text) label.text = text
+                label.visibility = View.VISIBLE
+                pending = true
+            } else label.visibility = View.GONE
+        }
+        // Expire the last estimate even when no further packets arrive.
+        if (pending) Hub.main.postDelayed(rateTick, 1000)
+    }
+
+    private var refreshPending = false
+    private val refreshTransfers = Runnable {
+        refreshPending = false
+        if (mode == 1) renderTransfers()
+    }
+    private val percentFormat = java.text.NumberFormat.getPercentInstance()
+    private fun percent(value: Int) = percentFormat.format((value / 10) / 100.0)
+    private fun progress(t: Transfer) = if (t.size <= 0) 0 else (t.done * 1000 / t.size).toInt().coerceIn(0,1000)
+
     private fun renderTransfers() {
+        val rows = Hub.transfers().map { it to it.state }
+        if (transfers.childCount > 0 && rows == displayed) {
+            for ((t, size) in copiedSizes) size.text = if (t.done > 0) fmtSize(t.done) else "В очереди"
+            for ((t, views) in progressViews) {
+                val value = progress(t)
+                if (views.second.progress == value) continue
+                views.first.text = percent(value)
+                views.second.progress = value
+            }
+            updateRates()
+            return
+        }
+        displayed = rows
+        progressViews.clear()
+        copiedSizes.clear()
+        rateViews.clear()
         transfers.removeAllViews()
         transfers.addView(btn(act, "Отправить файлы на ПК", 1) { act.pickFiles() }, lp(t = 6, b = 8, ctx = act))
         transfers.addView(btn(act, "Отправить папку на ПК") { act.pickFolder() }, lp(b = 8, ctx = act))
-        val list = Hub.transfers()
-        if (list.isEmpty()) transfers.addView(muted(act, "Передач пока нет. Файлы с ПК сохраняются в Загрузки/PocketLink.").apply { setPadding(0, act.dp(12), 0, 0) })
-        for (t in list) {
+        if (rows.isEmpty()) transfers.addView(muted(act, "Передач пока нет. Файлы с ПК сохраняются в Загрузки/PocketLink.").apply { setPadding(0, act.dp(12), 0, 0) })
+        for ((t, state) in rows) {
             val c = card(act, 12)
-            val head = hbox(act)
-            head.addView(tv(act, (if (t.incoming) "↓ " else "↑ ") + t.name, 14f).apply { setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.MIDDLE }, lp(0, weight = 1f))
-            val stText = when (t.state) { "queued" -> "ожидает подключения к своему ПК"; "cancelled" -> "отменено"; "done" -> "готово"; "failed" -> "ошибка · продолжится после подключения"; else -> "${if (t.size > 0) t.done * 100 / t.size else 0}%" }
-            head.addView(tv(act, stText, 13f, if (t.state == "failed") T.danger else if (t.state == "done") T.ok else T.muted, true))
-            c.addView(head)
-            c.addView(muted(act, fmtSize(t.size), 12f))
-            if (t.state == "active") {
-                c.addView(ProgressBar(act, null, android.R.attr.progressBarStyleHorizontal).apply {
-                    max = 1000; progress = if (t.size > 0) (t.done * 1000 / t.size).toInt() else 0
-                }, lp(t = 6, ctx = act))
+            if (state == "unreadable") {
+                c.addView(tv(act, t.name, 14f))
+                c.addView(tv(act, t.detail, 13f, T.danger))
+                c.addView(btn(act, "Выбрать файл заново") { act.pickFiles() })
+                transfers.addView(c, lp(b = 8, ctx = act))
+                continue
             }
+            c.addView(tv(act, (if (t.incoming) "↓ " else "↑ ") + t.name, 14f).apply {
+                setSingleLine()
+                ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+            })
+            val stText = when (state) {
+                "preparing" -> "подготовка"
+                "waiting", "queued" -> "в очереди"
+                "verifying" -> "проверка"
+                "publishing" -> "сохранение"
+                "cancelled" -> "отменено"
+                "done" -> "готово"
+                "failed" -> if (t.detail.isEmpty()) "нет связи" else "ошибка"
+                else -> percent(progress(t))
+            }
+            val status = tv(act, stText, 13f, if (state == "failed") T.danger else if (state == "done") T.ok else T.muted, true)
+            val details = hbox(act)
+            val bytes = muted(act, when {
+                state == "preparing" -> if (t.done > 0) fmtSize(t.done) else "В очереди"
+                t.id.startsWith("prepare-") -> ""
+                else -> fmtSize(t.size)
+            }, 12f)
+            if (state == "preparing") copiedSizes[t] = bytes
+            details.addView(bytes, lp(0, weight = 1f, r = 12, ctx = act))
+            details.addView(status)
+            c.addView(details, lp(t = 4, ctx = act))
+            if (t.detail.isNotEmpty()) c.addView(tv(act, t.detail, 13f, T.danger))
+            if (state == "active") {
+                val bar = ProgressBar(act, null, android.R.attr.progressBarStyleHorizontal).apply {
+                    max = 1000
+                    progress = this@FilesPage.progress(t)
+                }
+                progressViews[t] = status to bar
+                c.addView(bar, lp(t = 6, ctx = act))
+                val rate = muted(act, "", 12f).apply { visibility = View.GONE }
+                rateViews[t] = rate
+                c.addView(rate, lp(t = 3, ctx = act))
+            }
+            if (state == "preparing") c.addView(btn(act, "Отменить подготовку") { Hub.cancelUpload(t.id) }, lp(t = 8, ctx = act))
             if (t.id.startsWith("u")) {
-                if (t.state == "active" || t.state == "queued" || t.state == "failed") c.addView(btn(act, "Отменить") { Hub.cancelUpload(t.id) })
-                if (t.state == "failed" || t.state == "queued") c.addView(btn(act, "Продолжить передачу") { Hub.retryUpload(t.id) })
+                if (state == "active" || state == "queued" || state == "failed") c.addView(btn(act, "Отменить") { Hub.cancelUpload(t.id) }, lp(t = 8, ctx = act))
+                if (state == "failed" || state == "queued") c.addView(btn(act, "Продолжить передачу") { Hub.retryUpload(t.id) }, lp(t = 8, ctx = act))
             }
-            if (t.id.startsWith("d") && t.state == "active")
-                c.addView(btn(act, "Отменить загрузку") { Hub.cancelUpload(t.id) })
+            if (t.id.startsWith("d") && state in listOf("waiting","active","verifying"))
+                c.addView(btn(act, "Отменить загрузку") { Hub.cancelUpload(t.id) }, lp(t = 8, ctx = act))
             transfers.addView(c, lp(b = 8, ctx = act))
         }
+        rates.keys.retainAll(rateViews.keys)
+        updateRates()
     }
 
     // ---------- буфер ----------
@@ -166,13 +415,47 @@ class FilesPage(act: MainActivity) : Page(act) {
         clip.addView(muted(act, "ПК → телефон приходит автоматически. На ПК можно отправить буфер кнопкой или плиткой «Буфер на ПК». Автоотправка включается в настройках телефона.", 12f).apply { setPadding(act.dp(4), act.dp(10), 0, 0) })
     }
 
-    override fun onShow() { setMode(mode) }
+    override fun onShow() {
+        shown = true
+        if (listConnection !== Hub.conn || Hub.state != Hub.State.ONLINE || !Hub.can("files")) clearFolder()
+        setMode(mode)
+    }
+    override fun onHide() {
+        shown = false
+        stopRateUpdates()
+        clearRequest()
+        confirm?.dismiss()
+        confirm = null
+        browser.removeCallbacks(applyFilter)
+        Hub.main.removeCallbacks(refreshTransfers)
+        refreshPending = false
+    }
 
     override fun onHub(ev: String, data: Any?) {
         when (ev) {
             "json" -> {
                 val m = data as? JSONObject ?: return
-                if (m.optString("t") == "fs.list") {
+                if (!shown || mode != 0 || listConnection !== Hub.conn || requestedPath == null) return
+                val id = m.optString("requestId")
+                if (id.isNotEmpty() && id != listRequest) return
+                if (m.optString("t") == "busy" && m.optString("for") == "fs.list") {
+                    showListFailure("ПК занят. Повторите открытие папки.")
+                    return
+                }
+                if (m.optString("t") == "denied" && m.optString("what") == "files") {
+                    clearFolder()
+                    showListFailure("На ПК запрещён доступ к файлам")
+                    return
+                }
+                if (m.optString("t") == "fs.list" && Hub.can("files") && Hub.state == Hub.State.ONLINE) {
+                    if (m.optString("path") != requestedPath) return
+                    clearRequest()
+                    pageStart = 0
+                    limited = m.optBoolean("limited")
+                    if (path != m.optString("path")) {
+                        filter.clearFocus()
+                        filter.setText("")
+                    }
                     path = m.optString("path")
                     parent = if (m.isNull("parent")) null else m.optString("parent")
                     error = m.optString("error")
@@ -182,9 +465,15 @@ class FilesPage(act: MainActivity) : Page(act) {
                     if (mode == 0) renderBrowser()
                 }
             }
-            "transfer" -> if (mode == 1) renderTransfers()
+            "transfer" -> if (shown && mode == 1 && !refreshPending) {
+                refreshPending = true
+                Hub.main.postDelayed(refreshTransfers, 100)
+            }
             "clip" -> { lastClip = data as? String ?: ""; if (mode == 2) renderClip() }
-            "state", "config" -> if (mode == 0) { loaded = false; setMode(0) }
+            "state", "config" -> {
+                if (listConnection !== Hub.conn || Hub.state != Hub.State.ONLINE || !Hub.can("files")) clearFolder()
+                if (shown && mode == 0 && !loaded) setMode(0)
+            }
         }
     }
 }

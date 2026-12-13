@@ -1,0 +1,35 @@
+package com.pocketlink.app
+
+import android.bluetooth.BluetoothManager
+import android.bluetooth.le.*
+import android.content.Context
+import android.os.ParcelUuid
+import java.util.UUID
+
+/** BLE is only for finding opted-in receivers. Authentication remains the receiver's QR + TLS pin. */
+internal class NearbyDiscovery(context: Context, private val found: (String,String)->Unit, private val error: (String)->Unit) {
+    private val adapter=(context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
+    private val uuid=ParcelUuid(UUID.fromString("be4e7760-b836-4c69-a98b-e874c6cb701e"))
+    private val advertise=object:AdvertiseCallback(){override fun onStartFailure(code:Int){error("Поиск рядом недоступен ($code). Используйте QR")}}
+    private val scan=object:ScanCallback(){
+        override fun onScanResult(type:Int,result:ScanResult){
+            val name=result.scanRecord?.getServiceData(uuid)?.let{String(it,Charsets.UTF_8)}?.filter{it>=' '}?.take(32) ?: "Телефон рядом"
+            found(result.device.address,name)
+        }
+        override fun onScanFailed(code:Int){error("Поиск недоступен ($code). Можно подключиться по QR")}
+    }
+    fun advertise() {try {
+        val advertiser=adapter?.bluetoothLeAdvertiser ?: run{error("Bluetooth выключен или реклама BLE не поддерживается. QR работает без неё");return}
+        advertiser.startAdvertising(AdvertiseSettings.Builder().setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_BALANCED).setConnectable(false).setTimeout(0).build(),
+            AdvertiseData.Builder().addServiceUuid(uuid).build(),
+            AdvertiseData.Builder().addServiceData(uuid,android.os.Build.MODEL.take(8).toByteArray(Charsets.UTF_8).take(8).toByteArray()).build(),advertise)
+    }catch(_:SecurityException){error("Разрешите Bluetooth для поиска рядом или используйте QR")}}
+    fun scan(){try {
+        val scanner=adapter?.bluetoothLeScanner ?: run{error("Включите Bluetooth для поиска рядом или используйте QR");return}
+        scanner.startScan(listOf(ScanFilter.Builder().setServiceUuid(uuid).build()),ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(),scan)
+    }catch(_:SecurityException){error("Разрешите поиск устройств Bluetooth или используйте QR")}}
+    fun stop(){
+        try{adapter?.bluetoothLeScanner?.stopScan(scan)}catch(_:SecurityException){}
+        try{adapter?.bluetoothLeAdvertiser?.stopAdvertising(advertise)}catch(_:SecurityException){}
+    }
+}

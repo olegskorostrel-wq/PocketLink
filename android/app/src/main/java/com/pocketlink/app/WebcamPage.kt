@@ -9,7 +9,7 @@ class WebcamPage(act: MainActivity) : Page(act) {
     private var awaiting = false
     private val status = muted(act, "Камера передаётся самим PocketLink через защищённое подключение. На ПК один раз нужен компонент виртуальной камеры; отладка Android не требуется.")
     override val hasSettings = true
-    private fun qualityLabel() = when(Prefs.cameraQuality) { "economy" -> "480p · до 10 кадров/с"; "quality" -> "1080p · до 30 кадров/с"; else -> "720p · до 15 кадров/с" }
+    private fun qualityLabel() = when(Prefs.cameraQuality) { "economy" -> "480p · до 10 кадров/с"; "quality" -> "1080p · до 30 кадров/с"; else -> "720p · до 30 кадров/с" }
     private val quality = muted(act, qualityLabel())
     override fun openSettings() {
         AlertDialog.Builder(act).setTitle("Настройки веб-камеры").setItems(arrayOf("Выбор камеры", "Качество: " + qualityLabel())) { _, item ->
@@ -18,7 +18,7 @@ class WebcamPage(act: MainActivity) : Page(act) {
                 if(PhoneCameraService.active) PhoneCameraService.start(act,facing)
             }.setNegativeButton("Отмена", null).show()
             else { val keys=listOf("economy","balanced","quality")
-                AlertDialog.Builder(act).setTitle("Качество камеры").setSingleChoiceItems(arrayOf("Экономный · 480p / 10 кадров/с","Сбалансированный · 720p / 15 кадров/с","Чёткий · 1080p / 30 кадров/с"),keys.indexOf(Prefs.cameraQuality).coerceAtLeast(0)) { dialog,index ->
+                AlertDialog.Builder(act).setTitle("Качество камеры").setSingleChoiceItems(arrayOf("Экономный · 480p / 10 кадров/с","Сбалансированный · 720p / 30 кадров/с","Чёткий · 1080p / 30 кадров/с"),keys.indexOf(Prefs.cameraQuality).coerceAtLeast(0)) { dialog,index ->
                     Prefs.cameraQuality=keys[index]; quality.text=qualityLabel();dialog.dismiss()
                     if(PhoneCameraService.active) PhoneCameraService.start(act,facing)
                 }.setNegativeButton("Отмена",null).show()
@@ -29,15 +29,15 @@ class WebcamPage(act: MainActivity) : Page(act) {
         addView(pageHeading(act, "Телефон как веб-камера")); addView(status); addView(quality,lp(t=8,ctx=act))
         addView(btn(act, "Использовать как веб-камеру", 1) {
             if (Hub.state != Hub.State.ONLINE) Hub.toast("Нет связи с ПК")
-            else if (!Hub.can("camera")) status.text = "Разрешите передачу камеры в настройках PocketLink на ПК"
+            else if (!Hub.can("camera")) status.text = status.context.getString(R.string.camera_denied_pc)
             else act.askPerms(arrayOf(android.Manifest.permission.CAMERA)) {
                 if (Features.granted(android.Manifest.permission.CAMERA)) {
                     runCatching {
                         awaiting = true; Hub.send("camera.prepare"); status.text = "Проверяю готовность камеры на ПК…"
-                        root.postDelayed({ if (awaiting) { awaiting = false; status.text = "ПК не ответил. Обновите PocketLink для Windows и повторите запуск камеры." } }, 15000)
+                        root.postDelayed({ if (awaiting) { awaiting = false; status.text = status.context.getString(R.string.camera_timeout) } }, 15000)
                     }
                         .onFailure { status.text = "Не удалось запустить камеру. Откройте приложение и повторите." }
-                } else status.text = "Разрешите PocketLink доступ к камере в настройках телефона."
+                } else status.text = status.context.getString(R.string.camera_denied_phone)
             }
         }, lp(t = 12, ctx = act))
         addView(btn(act, "Остановить веб-камеру") { awaiting = false; PhoneCameraService.stop(act); Hub.send("camera.stop"); status.text = "Камера остановлена" }, lp(t = 8, ctx = act))

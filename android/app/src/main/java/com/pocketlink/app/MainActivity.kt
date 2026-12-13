@@ -27,16 +27,36 @@ class MainActivity : ComponentActivity(), Hub.Observer {
 
     private lateinit var pages: List<Page>
     private lateinit var content: FrameLayout
+    private val pointerNotice = PointerNotice(this)
+    internal fun pointerProblem(reason: String) =
+        pointerNotice.show((utility as? ScreenPage)?.noticeContainer ?: content, reason)
+    internal fun pointerRecovered(reason: String) = pointerNotice.clear(reason)
     private lateinit var dot: View
     private lateinit var statusText: TextView
-    private class NavItem(val pill: FrameLayout, val img: ImageView, val label: TextView)
+    private class NavItem(val pill: FrameLayout, val img: ImageView, val label: TextView) {
+        // Reserve the wider typeface so switching sections doesn't move adjacent icons.
+        val fullWidth = android.text.TextPaint(label.paint).run {
+            val name = label.text.toString()
+            val regular = measureText(name)
+            typeface = UI_MEDIUM
+            kotlin.math.ceil(maxOf(regular, measureText(name))).toInt() +
+                label.paddingLeft + label.paddingRight + label.context.dp(2)
+        }
+    }
     private val navItems = mutableListOf<NavItem>()
     private lateinit var topBar: View
     private lateinit var navigationBar: View
     private lateinit var functionSettings: View
+    private lateinit var backButton:View
+    private val utilityHistory=java.util.ArrayDeque<Page>()
+    private var navTargets=listOf(0,1,2,3,4)
     private lateinit var statusPill: View
     private var current = -1
     private var utility: Page? = null
+    private lateinit var updateBanner:UpdateBanner
+    private var updateScreenImmersive=false
+    private var keyboardOpen = false
+    fun updateNoticeAllowed() = !updateScreenImmersive && utility !is UpdatesPage
     private var utilityOrigin = 4
     private var lastOrientation = 0
     private var lastFontScale = 0f
@@ -47,13 +67,18 @@ class MainActivity : ComponentActivity(), Hub.Observer {
     private var lastSentClip: String? = null
     private val pendingUris = mutableListOf<Uri>()
     private val pendingTexts = mutableListOf<String>()
+    private var pendingTextPc: String? = null
+    private var pickerPc: String? = null
+    private var chooseShareRecipient = false
+    private var shareDialog: android.app.AlertDialog? = null
     private var permCallback: (() -> Unit)? = null
 
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener { pushLocalClipboard() }
 
     private val pickFilesLauncher = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        uris.forEach { if (Hub.state == Hub.State.ONLINE) Hub.sendUri(it) else pendingUris += it }
-        if (uris.isNotEmpty() && Hub.state != Hub.State.ONLINE) Hub.toast("Нет связи с ПК: отправлю после подключения")
+        val target = pickerPc
+        pickerPc = null
+        if (uris.isNotEmpty()) queuePickedFiles(uris, target)
     }
 
     private val permLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -62,16 +87,85 @@ class MainActivity : ComponentActivity(), Hub.Observer {
         cb?.invoke()
     }
 
-    fun pickFiles() = pickFilesLauncher.launch(arrayOf("*/*"))
+    private fun selectRecipient(): String? {
+        val target = Hub.shareDestination()
+        if (target == null) {
+            android.app.AlertDialog.Builder(this).setTitle("Сначала подключите компьютер")
+                .setMessage("Для отправки на ПК нужно один раз связать устройства. Другому телефону можно передать файлы без компьютера.")
+                .setPositiveButton("Подключить ПК") { _, _ -> showDevices() }
+                .setNegativeButton("Отмена", null).show()
+        }
+        return target
+    }
+
+    private fun showTransfers() {
+        val page = (utility ?: pages.getOrNull(current)) as? FilesPage
+        if (page != null) page.openTransfers() else openUtility(FilesPage(this).apply { openTransfers() })
+    }
+
+    internal fun queuePickedFiles(uris: List<Uri>, target: String?) {
+        if (target == null || target != Hub.shareDestination()) {
+            Hub.toast("Получатель изменился. Выберите файлы заново.")
+            return
+        }
+        var accepted = 0
+        for (uri in uris) {
+            if (!Hub.sendUri(uri, destination = target)) break
+            accepted++
+        }
+        if (accepted > 0) showTransfers()
+        if (accepted in 1 until uris.size) Hub.toast("Принято на подготовку: $accepted из ${uris.size}. Остальные файлы не добавлены.")
+    }
+
+    fun pickFiles() {
+        pickerPc = selectRecipient() ?: return
+        pickFilesLauncher.launch(arrayOf("*/*"))
+    }
+
+    private val scenarioImport = registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+        if(uri!=null)Thread{
+            runCatching{
+                val bytes=contentResolver.openInputStream(uri)?.use{source->val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(8192);while(out.size()<=256000){val n=source.read(buffer,0,minOf(buffer.size,256001-out.size()));if(n<0)break;out.write(buffer,0,n)};out.toByteArray()}?:error("Не удалось прочитать файл")
+                require(bytes.size<=256000){"Файл сценариев больше 256 КБ"}
+                val envelope=org.json.JSONObject(bytes.toString(Charsets.UTF_8));require(envelope.optInt("version")==1){"Неизвестный формат"}
+                val array=envelope.getJSONArray("rules");val imported=ScenarioRules.objects(array);require(imported.size==array.length()&&imported.size<=40)
+                imported.forEach(ScenarioRules::validate);val ids=imported.associate{it.getString("id") to java.util.UUID.randomUUID().toString()};require(ids.size==imported.size)
+                imported.forEach{rule->rule.put("id",ids.getValue(rule.getString("id"))).put("enabled",false)
+                    for(branch in listOf("then","else"))ScenarioRules.objects(rule.optJSONArray(branch)?:org.json.JSONArray()).filter{it.optString("type")=="scenario"}.forEach{a->a.put("id",ids[a.getString("id")]?:"missing-import-target")}}
+                runOnUiThread{android.app.AlertDialog.Builder(this).setTitle("Импортировать ${imported.size} сценариев?")
+                    .setMessage("Сценарии будут добавлены выключенными. Проверьте действия и разрешения перед включением.").setNegativeButton("Отмена",null).setPositiveButton("Добавить"){_,_->
+                        runCatching{Automation.save(Automation.rules()+imported)}.onSuccess{Hub.toast("Сценарии импортированы")}.onFailure{Hub.toast(it.message?:"Не удалось импортировать")}}
+                    .show()}
+            }.onFailure{runOnUiThread{Hub.toast(it.message?:"Ошибка файла сценариев")}}
+        }.start()
+    }
+    private val scenarioExport = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")){uri->
+        if(uri!=null)Thread{runCatching{
+            val text=org.json.JSONObject().put("version",1).put("rules",org.json.JSONArray(Automation.rules())).toString(2)
+            contentResolver.openOutputStream(uri,"wt")?.use{it.write(text.toByteArray(Charsets.UTF_8))}?:error("Не удалось записать файл")
+        }.onSuccess{runOnUiThread{Hub.toast("Сценарии экспортированы")}}.onFailure{runOnUiThread{Hub.toast("Ошибка экспорта")}}}.start()
+    }
+    fun importScenarios()=scenarioImport.launch(arrayOf("application/json","text/plain","application/octet-stream"))
+    fun exportScenarios()=scenarioExport.launch("PocketLink-сценарии.json")
 
     private val folderPicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        val target = pickerPc
+        pickerPc = null
         if (uri != null) {
+            if (target == null || target != Hub.shareDestination()) {
+                Hub.toast("Получатель изменился. Выберите папку заново.")
+                return@registerForActivityResult
+            }
             runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-            Hub.sendFolder(uri)
+            Hub.sendFolder(uri, target)
+            showTransfers()
         }
     }
 
-    fun pickFolder() = folderPicker.launch(null)
+    fun pickFolder() {
+        pickerPc = selectRecipient() ?: return
+        folderPicker.launch(null)
+    }
 
     private val pairingScanner = registerForActivityResult(com.journeyapps.barcodescanner.ScanContract()) { result ->
         val contents = result.contents ?: return@registerForActivityResult
@@ -90,6 +184,17 @@ class MainActivity : ComponentActivity(), Hub.Observer {
             .setDesiredBarcodeFormats(com.journeyapps.barcodescanner.ScanOptions.QR_CODE)
             .setPrompt("Наведите камеру на QR в окне PocketLink на ПК")
             .setBeepEnabled(false).setOrientationLocked(false))
+    }
+
+    private var helperScannerCallback:((String)->Unit)?=null
+    private val helperScanner=registerForActivityResult(com.journeyapps.barcodescanner.ScanContract()){result->
+        val callback=helperScannerCallback;helperScannerCallback=null
+        result.contents?.let{callback?.invoke(it)}
+    }
+    fun scanHelper(prompt:String="QR только от вашего сервера включения PocketLink",callback:(String)->Unit){
+        helperScannerCallback=callback
+        helperScanner.launch(com.journeyapps.barcodescanner.ScanOptions().setDesiredBarcodeFormats(com.journeyapps.barcodescanner.ScanOptions.QR_CODE)
+            .setPrompt(prompt).setBeepEnabled(false).setOrientationLocked(false))
     }
 
     fun askPerms(perms: Array<String>, then: () -> Unit) {
@@ -144,29 +249,24 @@ class MainActivity : ComponentActivity(), Hub.Observer {
             isAppearanceLightNavigationBars = !T.dark
         }
 
-        pages = listOf(HomePage(this), RemotePage(this), ToolsPage(this), ScreenPage(this), DevicePage(this))
+        pages = listOf(HomePage(this), ControlPage(this), FilesPage(this), ScenarioHubPage(this), ModuleHubPage(this))
         WindowCompat.setDecorFitsSystemWindows(window, false)
         setContentView(buildLayout())
-
-        // служба держит связь в фоне; без сохранённого ПК запускать её незачем
-        if (Prefs.lastPc() != null && Prefs.autoConnect) {
-            LinkService.start(this)
-            Hub.autoConnectIfNeeded()
-        }
-        if (Build.VERSION.SDK_INT >= 33 && !Prefs.haveAsked) {
-            Prefs.haveAsked = true
-            askPerms(arrayOf(Manifest.permission.POST_NOTIFICATIONS)) { }
-        }
 
         // при пересоздании этот intent уже обработан прежней копией
         if (savedInstanceState == null) collectShare(intent)
         else {
             savedInstanceState.getStringArrayList("queued_uris")?.mapTo(pendingUris) { Uri.parse(it) }
+            pickerPc = savedInstanceState.getString("picker_pc")
+            pendingTextPc = savedInstanceState.getString("queued_text_pc")
             savedInstanceState.getStringArrayList("queued_texts")?.let { pendingTexts.addAll(it) }
+            chooseShareRecipient = savedInstanceState.getBoolean("choose_share_recipient", false)
         }
         onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (utility != null) select(utilityOrigin)
+                if ((utility as? ScreenPage)?.hideKeyboard() == true) return
+                if (((utility ?: pages.getOrNull(current)) as? FilesPage)?.goUp() == true) return
+                if (utility != null) navigateBack()
                 else if (current != 0) select(0)
                 else finish()
             }
@@ -174,13 +274,52 @@ class MainActivity : ComponentActivity(), Hub.Observer {
         AppUpdates.schedule(this)
         select(if (savedInstanceState != null) savedInstanceState.getInt("tab", 0).coerceIn(0, 4) else 0)
         if (intent.getBooleanExtra("open_updates", false)) { intent.removeExtra("open_updates"); openUtility(UpdatesPage(this)) }
+        else if(!SetupState.complete(this)&&intent.action!=Intent.ACTION_SEND&&intent.action!=Intent.ACTION_SEND_MULTIPLE)openUtility(SetupPage(this))
+        else savedInstanceState?.getStringArrayList("connection_pages")?.let { restoreConnectionPages(it) }
+    }
+
+    // Only keep navigation identifiers across recreation. A PIN, a draft connection key,
+    // a search query and live controls must never be serialized into this list.
+    private fun connectionPageId(page: Page): String? = when (page) {
+        is DevicePage -> "settings/" + page.destination
+        is RelaySettingsPage -> page.selectedId?.let { "relay/$it" }
+        is YouTubePage -> "youtube"
+        is RemotePage -> "remote/" + page.section
+        else -> null
+    }
+
+    private fun restoreConnectionPages(ids: List<String>) {
+        val pagesToRestore = ids.takeLast(13).mapNotNull { route ->
+            when {
+                route.startsWith("settings/") -> DevicePage(this, route.substringAfter('/'))
+                route.startsWith("relay/") -> Prefs.pcById(route.substringAfter('/'))?.takeIf { it.key != null }
+                    ?.let { RelaySettingsPage(this, it.fingerprint) }
+                route.startsWith("remote/") && Modules.enabled(this,"remote") && Hub.remoteModuleEnabled("remote") ->
+                    route.substringAfter('/').toIntOrNull()?.takeIf { it in 0..2 }
+                        ?.let { section -> RemotePage(this).apply { openSection(section) } }
+                route == "youtube" && Modules.enabled(this,"youtube") && Hub.remoteModuleEnabled("youtube") -> YouTubePage(this)
+                else -> null
+            }
+        }
+        val visible = pagesToRestore.lastOrNull() ?: return
+        // Do not start background work for pages lower in the Back stack.
+        utilityHistory.addAll(pagesToRestore.dropLast(1))
+        openUtility(visible)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        outState.putInt("tab", current.coerceAtLeast(0))
+        outState.putInt("tab", if (current < 0) utilityOrigin else current)
+        utility?.let { page ->
+            val trail = (utilityHistory.toList() + page).map(::connectionPageId)
+            val safe = trail.drop(trail.indexOfLast { it == null } + 1).filterNotNull()
+            if (safe.isNotEmpty()) outState.putStringArrayList("connection_pages", ArrayList(safe))
+        }
         outState.putStringArrayList("queued_uris", ArrayList(pendingUris.map(Uri::toString)))
+        outState.putString("picker_pc", pickerPc)
+        outState.putString("queued_text_pc", pendingTextPc)
         outState.putStringArrayList("queued_texts", ArrayList(pendingTexts))
+        outState.putBoolean("choose_share_recipient", chooseShareRecipient)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -193,6 +332,8 @@ class MainActivity : ComponentActivity(), Hub.Observer {
 
     override fun onStart() {
         super.onStart()
+        runCatching{ScenarioSchedule.reconcile(this,true)}.onFailure{Automation.scheduleError(it)}
+        if(Automation.needsBackground()&&!AutomationService.running)Automation.refresh()
         Hub.uiVisible = true
         Hub.foreground()
         Hub.observe(this)
@@ -206,14 +347,11 @@ class MainActivity : ComponentActivity(), Hub.Observer {
         pages.getOrNull(current)?.onShow()
         utility?.onShow()
         Hub.sendAppearance()
-        // служба могла быть остановлена системой
-        if (Hub.state == Hub.State.OFF && Prefs.autoConnect && Prefs.lastPc() != null) {
-            LinkService.start(this)
-            Hub.autoConnectIfNeeded()
-        }
     }
 
     override fun onStop() {
+        pointerNotice.clear()
+        shareDialog?.dismiss(); shareDialog = null
         capturedVolumeKeys.clear()
         Hub.uiVisible = false
         Hub.unobserve(this)
@@ -257,6 +395,7 @@ class MainActivity : ComponentActivity(), Hub.Observer {
         super.onWindowFocusChanged(hasFocus)
         // Android 10+ отдаёт буфер обмена только приложению в фокусе: проверяем при возврате
         if (hasFocus) pushLocalClipboard()
+        else (utility as? RemotePage)?.cancelPointer()
     }
 
     // ---------- интерфейс ----------
@@ -270,13 +409,135 @@ class MainActivity : ComponentActivity(), Hub.Observer {
             setBackgroundColor(T.panel)
         }
         navWrap.addView(View(this).apply { setBackgroundColor(T.line) }, LinearLayout.LayoutParams(-1, 1))
-        val nav = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(4), dp(6), dp(4), dp(6))
+        val nav = object : LinearLayout(this@MainActivity) {
+            init {
+                orientation = HORIZONTAL
+                setPadding(context.dp(4), context.dp(6), context.dp(4), context.dp(6))
+            }
+
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val available = MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight
+                val minimum = context.dp(54)
+                val equal = available / childCount.coerceAtLeast(1)
+                val allFit = navItems.sumOf { maxOf(minimum, it.fullWidth) } <= available
+                val equalFit = navItems.all { it.fullWidth <= equal }
+                for ((i, item) in navItems.withIndex()) {
+                    val button = getChildAt(i)
+                    val params = button.layoutParams as LinearLayout.LayoutParams
+                    item.label.visibility = if (allFit || button.isSelected) VISIBLE else GONE
+                    // Give long labels their measured width before distributing spare space.
+                    params.width = when {
+                        equalFit -> 0
+                        allFit -> maxOf(minimum, item.fullWidth)
+                        button.isSelected -> minOf(item.fullWidth, available - context.dp(48) * (childCount - 1)).coerceAtLeast(0)
+                        else -> context.dp(48)
+                    }
+                }
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            }
         }
-        val items = listOf("Главная" to R.drawable.ic_home, "Пульт" to R.drawable.ic_pointer, "ПК" to R.drawable.ic_tools,
-            "Экран" to R.drawable.ic_display, "Настройки" to R.drawable.ic_device)
-        items.forEachIndexed { i, (name, icon) ->
+        populateNavigation(nav)
+        navWrap.addView(nav)
+
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            val keyboard = insets.getInsets(WindowInsetsCompat.Type.ime())
+            val keyboardUp = keyboard.bottom > bars.bottom
+            if (keyboardOpen != keyboardUp) {
+                keyboardOpen = keyboardUp
+                updateChromeVisibility()
+            }
+            view.setPadding(bars.left, bars.top, bars.right, if (keyboardUp) keyboard.bottom else if (shortPanel()) bars.bottom else 0)
+            navWrap.setPadding(0, 0, 0, if (keyboardUp) 0 else bars.bottom)
+            insets
+        }
+        ViewCompat.requestApplyInsets(root)
+
+        // верхняя строка: название слева, состояние связи плашкой справа
+        val brand = tv(this, "PocketLink", 18f, T.text, true).apply { setSingleLine() }
+        val top = object : LinearLayout(this@MainActivity) {
+            init {
+                orientation = HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(context.dp(16), context.dp(10), context.dp(16), context.dp(8))
+            }
+
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                // Use actual glyph widths, including large text and the buttons present on this page.
+                val room = MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight -
+                    context.dp(44 + (if (backButton.visibility == VISIBLE) 48 else 0) +
+                        (if (functionSettings.visibility == VISIBLE) 44 else 0) + 44)
+                val standard = when (Hub.state) {
+                    Hub.State.ONLINE -> "Подключено"
+                    Hub.State.CONNECTING -> "Подключаюсь…"
+                    Hub.State.OFF -> "Нет связи"
+                }
+                // Home already shows the full computer name next to its connection type.
+                val name = if (Hub.state == Hub.State.ONLINE && current != 0) Hub.pcName.trim() else ""
+                val brandWidth = brand.paint.measureText(brand.text.toString()) + context.dp(10)
+                val labelWidth = statusText.paint.measureText(standard)
+                val showBrand = brandWidth + labelWidth <= room
+                brand.visibility = if (showBrand) VISIBLE else GONE
+                val available = if (showBrand) room - brandWidth else room.toFloat()
+                val label = when {
+                    name.isNotEmpty() && name.length <= 64 && name.none { it.isISOControl() } &&
+                        statusText.paint.measureText(name) <= available -> name
+                    labelWidth <= available -> standard
+                    Hub.state == Hub.State.ONLINE -> "В сети"
+                    Hub.state == Hub.State.CONNECTING -> "Связь…"
+                    else -> standard
+                }
+                if (statusText.text.toString() != label) statusText.text = label
+                val pillWidth = context.dp(44) + statusText.paint.measureText(label)
+                statusPill.layoutParams.width =
+                    kotlin.math.ceil(pillWidth).toInt().coerceAtMost(available.toInt().coerceAtLeast(0) + context.dp(44))
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            }
+        }
+        backButton=iconBtn(this,R.drawable.ic_arrow_back,40){navigateBack()}.apply{contentDescription="Назад";visibility=View.GONE}
+        top.addView(backButton, lp(dp(40), dp(40), r = 8, ctx = this))
+        top.addView(brand, lp(-2, -2, r = 8, ctx = this))
+        val pill = hbox(this).apply {
+            setPadding(dp(12), dp(7), dp(14), dp(7))
+            minimumHeight = dp(40)
+            background = ripple(roundBg(T.panel, 18, this@MainActivity, T.line, 1))
+            setOnClickListener { showDevices() }
+        }
+        statusPill = pill
+        dot = View(this).apply { background = roundBg(T.muted, 6, this@MainActivity) }
+        pill.addView(dot, lp(dp(8), dp(8), r = 8, ctx = this))
+        statusText = tv(this, "Нет связи", 13f, T.text, true).apply {
+            maxLines = 2
+        }
+        pill.addView(statusText, lp(0, weight = 1f))
+        top.addView(View(this), lp(0, 0, 1f))
+        top.addView(pill, lp(-2))
+        topBar = top
+        val gear = iconBtn(this,R.drawable.ic_tune,40,T.accent){ (utility ?: pages.getOrNull(current))?.openSettings() }.apply{contentDescription="Настройки текущей функции"}
+        functionSettings = gear
+        top.addView(gear, lp(dp(40), dp(40), l = 4, ctx = this))
+        top.addView(iconBtn(this,R.drawable.ic_settings,40){showSettings()}.apply{contentDescription="Общие настройки"},lp(dp(40),dp(40),l=4,ctx=this))
+        root.addView(top)
+        updateBanner=UpdateBanner(this)
+        root.addView(updateBanner)
+
+        content = FrameLayout(this)
+        for (p in pages) content.addView(p.root, FrameLayout.LayoutParams(-1, -1).also { p.root.visibility = View.GONE })
+        root.addView(content, lp(h = 0, weight = 1f))
+        navigationBar = navWrap
+        root.addView(navWrap)
+        return root
+    }
+
+    fun refreshNavigation() = populateNavigation((navigationBar as LinearLayout).getChildAt(1) as LinearLayout)
+
+    private fun populateNavigation(nav:LinearLayout){
+        val items = listOf("Главная" to R.drawable.ic_home, "Управление" to R.drawable.ic_pointer, "Файлы" to R.drawable.ic_folder,
+            "Сценарии" to R.drawable.ic_automation, "Модули" to R.drawable.ic_modules)
+        navItems.clear();nav.removeAllViews()
+        navTargets=DashboardPrefs.nav(this).filter{it!=3||Modules.enabled(this,"automation")}
+        navTargets.forEach { i ->
+            val(name,icon)=items[i]
             val col = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
@@ -291,8 +552,6 @@ class MainActivity : ComponentActivity(), Hub.Observer {
             pill.addView(img, FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER))
             val label = tv(this, name, 11f, T.muted).apply {
                 gravity = Gravity.CENTER
-                setSingleLine()
-                ellipsize = android.text.TextUtils.TruncateAt.END
                 setPadding(dp(2), dp(3), dp(2), 0)
                 includeFontPadding = false
             }
@@ -301,50 +560,31 @@ class MainActivity : ComponentActivity(), Hub.Observer {
             navItems += NavItem(pill, img, label)
             nav.addView(col, lp(0, weight = 1f))
         }
-        navWrap.addView(nav)
-
-        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-            val keyboard = insets.getInsets(WindowInsetsCompat.Type.ime())
-            val keyboardUp = keyboard.bottom > bars.bottom
-            view.setPadding(bars.left, bars.top, bars.right, if (keyboardUp) keyboard.bottom else 0)
-            navWrap.setPadding(0, 0, 0, if (keyboardUp) 0 else bars.bottom)
-            insets
-        }
-        ViewCompat.requestApplyInsets(root)
-
-        // верхняя строка: название слева, состояние связи плашкой справа
-        val top = hbox(this).apply { setPadding(dp(16), dp(10), dp(16), dp(8)) }
-        top.addView(tv(this, "PocketLink", 18f, T.text, true).apply { setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END }, lp(0, weight = 1f, r = 8, ctx = this))
-        val pill = hbox(this).apply {
-            setPadding(dp(12), dp(7), dp(14), dp(7))
-            background = ripple(roundBg(T.panel, 18, this@MainActivity, T.line, 1))
-            setOnClickListener { select(4) }
-        }
-        statusPill = pill
-        dot = View(this).apply { background = roundBg(T.muted, 6, this@MainActivity) }
-        pill.addView(dot, lp(dp(8), dp(8), r = 8, ctx = this))
-        statusText = tv(this, "Нет связи", 13f, T.text, true).apply {
-            setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END; maxWidth = dp(200)
-        }
-        pill.addView(statusText)
-        top.addView(pill, lp(0, weight = 1.2f))
-        topBar = top
-        val gear = TextView(this).apply { text = "⚙"; textSize = 24f; gravity = Gravity.CENTER; contentDescription = "Настройки текущей функции"; setTextColor(T.accent); setOnClickListener { (utility ?: pages.getOrNull(current))?.openSettings() } }
-        functionSettings = gear
-        top.addView(gear, lp(dp(48), dp(48), l = 8, ctx = this))
-        root.addView(top)
-
-        content = FrameLayout(this)
-        for (p in pages) content.addView(p.root, FrameLayout.LayoutParams(-1, -1).also { p.root.visibility = View.GONE })
-        root.addView(content, lp(h = 0, weight = 1f))
-        navigationBar = navWrap
-        root.addView(navWrap)
-        return root
+        paintNavigation(activeTab())
     }
 
+    // A shortcut can open the same screen as a tab. Keep the true origin for Back.
+    private fun activeTab() = when {
+        current >= 0 -> current
+        utility is FilesPage && 2 in navTargets -> 2
+        else -> utilityOrigin
+    }
+
+    private fun paintNavigation(selected:Int){
+        navItems.forEachIndexed { idx,item->
+            val on=navTargets[idx]==selected;val color=if(on)T.accent else T.muted
+            item.img.imageTintList=ColorStateList.valueOf(color);item.label.setTextColor(color)
+            item.label.typeface=if(on)UI_MEDIUM else android.graphics.Typeface.DEFAULT
+            val column=item.label.parent as View
+            if (column.isSelected != on) column.requestLayout()
+            column.isSelected=on
+            item.pill.background=if(on)roundBg(T.accentSoft,16,this)else null
+        }
+    }
     private fun select(i: Int) {
+        pages.getOrNull(i)?.let{page->Modules.id(page)?.let{if(!Modules.allow(this,it))return}}
         utility?.let { it.onHide(); content.removeView(it.root) }
+        utilityHistory.clear()
         utility = null
         if (i == current) return
         pages.getOrNull(current)?.let { it.onHide(); it.root.visibility = View.GONE }
@@ -353,53 +593,89 @@ class MainActivity : ComponentActivity(), Hub.Observer {
         pages[i].onShow()
         updateFunctionSettings()
         if (pages[i] !is ScreenPage) setScreenImmersive(false)
-        navItems.forEachIndexed { idx, item ->
-            val on = idx == i
-            val c = if (on) T.accent else T.muted
-            item.img.imageTintList = ColorStateList.valueOf(c)
-            item.label.setTextColor(c)
-            item.label.typeface = if (on) UI_MEDIUM else android.graphics.Typeface.DEFAULT
-            item.pill.background = if (on) roundBg(T.accentSoft, 16, this) else null
-        }
     }
 
-    fun showCommands() = select(2)
-    fun showSettings() = select(4)
+    fun showCommands() = openUtility(ToolsPage(this))
+    fun showSettings() = openUtility(DevicePage(this))
+    fun showDevices() {
+        if ((utility as? DevicePage)?.showsDevices == true) {
+            utility?.root?.scrollTo(0, 0)
+            return
+        }
+        openUtility(DevicePage(this, "Устройства"))
+    }
+    fun navigateBack(){
+        if(utilityHistory.isEmpty()){select(utilityOrigin.coerceIn(0,4));return}
+        utility?.let{it.onHide();content.removeView(it.root)}
+        val previous=utilityHistory.removeLast();utility=previous
+        content.addView(previous.root,FrameLayout.LayoutParams(-1,-1));previous.onShow();updateFunctionSettings()
+        if(previous !is ScreenPage)setScreenImmersive(false)
+    }
 
     fun openUtility(page: Page) {
+        Modules.id(page)?.let{if(!Modules.allow(this,it))return}
         if (current >= 0) utilityOrigin = current
         pages.getOrNull(current)?.let { it.onHide(); it.root.visibility = View.GONE }
         utility?.let { it.onHide(); content.removeView(it.root) }
+        utility?.let{utilityHistory.addLast(it);while(utilityHistory.size>12)utilityHistory.removeFirst()}
         utility = page
         current = -1
         content.addView(page.root, FrameLayout.LayoutParams(-1, -1))
         page.onShow()
+        page.root.alpha=0f;page.root.animate().alpha(1f).setDuration(140).start()
         updateFunctionSettings()
         if (page !is ScreenPage) setScreenImmersive(false)
     }
 
-    private fun updateFunctionSettings() { if (::functionSettings.isInitialized) functionSettings.visibility = if ((utility ?: pages.getOrNull(current))?.hasSettings == true) View.VISIBLE else View.GONE }
-    fun setScreenImmersive(enabled: Boolean) {
+    private fun updateFunctionSettings() {
+        pointerNotice.clear()
+        topBar.requestLayout()
+        paintNavigation(activeTab())
+        if(::backButton.isInitialized)backButton.visibility=if(utility!=null)View.VISIBLE else View.GONE
+        val active=utility ?: pages.getOrNull(current)
+        if (::functionSettings.isInitialized) functionSettings.visibility = if (active?.hasSettings == true && active !is HomePage) View.VISIBLE else View.GONE
+    }
+    private fun shortPanel() = resources.configuration.let {
+        when (utility) {
+            is ScreenPage -> it.screenHeightDp < 420
+            is RemotePage -> it.screenHeightDp < 480 || (it.screenHeightDp <= 640 && it.fontScale >= 1.25f)
+            else -> false
+        }
+    }
+
+    private fun updateChromeVisibility() {
         if (!::topBar.isInitialized || !::navigationBar.isInitialized) return
-        topBar.visibility = if (enabled) View.GONE else View.VISIBLE
-        navigationBar.visibility = if (enabled) View.GONE else View.VISIBLE
+        val hideBoth = updateScreenImmersive || utility is SetupPage
+        // On short screens keep Back above the controls, then give the IME its own row.
+        topBar.visibility = if (hideBoth || (keyboardOpen && shortPanel())) View.GONE else View.VISIBLE
+        navigationBar.visibility = if (hideBoth || keyboardOpen || shortPanel()) View.GONE else View.VISIBLE
+    }
+
+    fun setScreenImmersive(enabled: Boolean, hideSystemBars: Boolean = enabled) {
+        updateScreenImmersive=enabled
+        if(::updateBanner.isInitialized)updateBanner.refresh()
+        if (!::topBar.isInitialized || !::navigationBar.isInitialized) return
+        updateChromeVisibility()
+        ViewCompat.requestApplyInsets(window.decorView)
         val bars = WindowCompat.getInsetsController(window, window.decorView)
         bars.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        if (enabled) bars.hide(WindowInsetsCompat.Type.systemBars()) else bars.show(WindowInsetsCompat.Type.systemBars())
+        // In portrait the IME needs focus. Entering Android immersive mode here
+        // launches the first-use tutorial over the keyboard on some phones.
+        if (hideSystemBars) bars.hide(WindowInsetsCompat.Type.systemBars()) else bars.show(WindowInsetsCompat.Type.systemBars())
     }
 
     private fun updateStatus() {
         if (!::statusText.isInitialized) return
-        val (color, text) = when (Hub.state) {
-            Hub.State.ONLINE -> T.ok to Hub.pcName.ifEmpty { "Подключено" }
-            Hub.State.CONNECTING -> T.accent to "Подключаюсь…"
-            Hub.State.OFF -> T.muted to "Нет связи"
+        val color = when (Hub.state) {
+            Hub.State.ONLINE -> T.ok
+            Hub.State.CONNECTING -> T.accent
+            Hub.State.OFF -> T.muted
         }
         (dot.background as? GradientDrawable)?.setColor(color)
-        statusText.text = text
+        topBar.requestLayout()
         statusText.setTextColor(if (Hub.state == Hub.State.OFF) T.muted else T.text)
         statusPill.contentDescription = "PocketLink: " + when (Hub.state) {
-            Hub.State.ONLINE -> "подключено, " + Hub.pcName
+            Hub.State.ONLINE -> "подключено" + Hub.pcName.takeIf { it.isNotBlank() }?.let { ", $it" }.orEmpty()
             Hub.State.CONNECTING -> "подключаюсь"
             Hub.State.OFF -> "нет связи с ПК"
         }
@@ -408,11 +684,31 @@ class MainActivity : ComponentActivity(), Hub.Observer {
     override fun onHub(ev: String, data: Any?) {
         when (ev) {
             "toast" -> Toast.makeText(this, data as? String ?: "", Toast.LENGTH_SHORT).show()
+            "json" -> {
+                val msg = data as? org.json.JSONObject
+                if (msg != null && msg.optString("t") == "denied" && msg.optString("what") == "mouse" &&
+                    Hub.state == Hub.State.ONLINE) {
+                    val source = msg.optString("source")
+                    if ((source == "remote" && utility is RemotePage) || (source == "screen" && utility is ScreenPage))
+                        pointerProblem(msg.optString("reason"))
+                }
+            }
             "state" -> {
+                pointerNotice.clear()
                 updateStatus()
                 if (Hub.state == Hub.State.ONLINE) { flushShares(); pushLocalClipboard() }
             }
-            "config" -> updateStatus()
+            "config" -> {
+                updateStatus()
+                val module=utility?.let{Modules.id(it)}
+                if(module!=null&&module!="automation"&&!Hub.remoteModuleEnabled(module))select(0)
+                else (utility?:pages.getOrNull(current)).let{if(it is ControlPage||it is ModuleHubPage||it is ScenarioHubPage)it.onShow()}
+            }
+            "modules" -> {
+                refreshNavigation()
+                if(current==3&&!Modules.enabled(this,"automation")||utility?.let{Modules.id(it)?.let{id->!Modules.enabled(this,id)}}==true)select(0)
+                else (utility?:pages.getOrNull(current))?.onShow()
+            }
         }
         for (p in pages) p.onHub(ev, data)
         utility?.onHub(ev, data)
@@ -434,10 +730,26 @@ class MainActivity : ComponentActivity(), Hub.Observer {
 
     private fun collectShare(i: Intent?) {
         i ?: return
+        if (when (i.action) {
+            Intent.ACTION_SEND -> streamOf(i) != null
+            Intent.ACTION_SEND_MULTIPLE -> streamsOf(i).isNotEmpty()
+            else -> false
+        }) chooseShareRecipient = true
         when (i.action) {
             Intent.ACTION_SEND -> {
                 streamOf(i)?.let { pendingUris += it }
-                i.getStringExtra(Intent.EXTRA_TEXT)?.let { if (streamOf(i) == null) pendingTexts += it }
+                if (streamOf(i) == null) i.getStringExtra(Intent.EXTRA_TEXT)?.let { text ->
+                    val target = Hub.shareDestination()
+                    if (target == null) Hub.toast("Сначала подключите ПК, затем поделитесь текстом ещё раз")
+                    else {
+                        if (pendingTexts.isNotEmpty() && target != pendingTextPc) {
+                            pendingTexts.clear()
+                            Hub.toast("Получатель изменился. Предыдущий текст не отправлен.")
+                        }
+                        pendingTextPc = target
+                        pendingTexts += text
+                    }
+                }
             }
             Intent.ACTION_SEND_MULTIPLE -> pendingUris += streamsOf(i)
         }
@@ -455,14 +767,38 @@ class MainActivity : ComponentActivity(), Hub.Observer {
         else i.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)) ?: emptyList()
 
     private fun flushShares() {
-        val uris = pendingUris.toList().filter { Hub.sendUri(it) }
-        pendingUris.removeAll(uris.toSet())
-        if (uris.isNotEmpty()) { Hub.connectForShare(); openUtility(FilesPage(this).apply { openTransfers() }) }
-        if (Hub.state != Hub.State.ONLINE) {
-            if (uris.isNotEmpty() || pendingTexts.isNotEmpty()) { Hub.connectForShare(); Hub.toast("Подключаюсь к ПК. Файлы отправятся автоматически") }
+        if (chooseShareRecipient && pendingUris.isNotEmpty()) {
+            if (shareDialog?.isShowing == true) return
+            shareDialog = android.app.AlertDialog.Builder(this).setTitle("Куда передать файлы?")
+                .setItems(arrayOf("На компьютер", "На телефон рядом")) { _, which ->
+                    chooseShareRecipient = false; shareDialog = null
+                    if (which == 0) flushShares() else {
+                        val uris = ArrayList(pendingUris); pendingUris.clear()
+                        startActivity(Intent(this, NearbyActivity::class.java).putParcelableArrayListExtra("nearbyUris", uris).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                    }
+                }.setOnCancelListener { chooseShareRecipient = false; pendingUris.clear(); shareDialog = null }.show()
             return
         }
-        val texts = pendingTexts.toList(); pendingTexts.clear()
+        if (pendingUris.isNotEmpty()) {
+            val files = pendingUris.toList()
+            pendingUris.clear()
+            selectRecipient()?.let { queuePickedFiles(files, it) }
+        }
+        if (pendingTexts.isEmpty()) return
+        if (pendingTextPc == null || pendingTextPc != Hub.shareDestination()) {
+            pendingTexts.clear()
+            pendingTextPc = null
+            Hub.toast("Получатель изменился. Текст не отправлен.")
+            return
+        }
+        if (Hub.state != Hub.State.ONLINE) {
+            Hub.connectForShare()
+            return
+        }
+        if (Hub.connectedId != pendingTextPc) return
+        val texts = pendingTexts.toList()
+        pendingTexts.clear()
+        pendingTextPc = null
         texts.forEach { Hub.send("share.text", "text" to it) }
         if (texts.isNotEmpty()) Hub.toast("Текст отправлен на ПК")
     }

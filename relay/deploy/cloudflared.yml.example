@@ -1,0 +1,8 @@
+# Dedicated locally managed tunnel. Replace UUID twice and use your own hostname.
+tunnel: <UUID>
+credentials-file: /etc/pocketlink-tunnel/<UUID>.json
+ingress:
+  - hostname: relay.example.com
+    path: "^/room/[a-f0-9]{32}$"
+    service: http://127.0.0.1:47881
+  - service: http_status:404
