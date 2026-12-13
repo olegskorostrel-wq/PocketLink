@@ -209,7 +209,25 @@ Media keys can pause basic playback. For search, tab selection, queues and end-o
 <img src="images/youtube.png" width="29%" alt="YouTube controls with a simulated video">
 </p>
 
-If disconnected, check the module and phone permission on Windows, then the port, key, browser profile and extension site access. Pair the extension again when changing profiles. **Отключить и забыть ключ** (Disconnect and forget key) removes the stored key. Firefox can receive signed updates through the project feed when automatic updates are enabled. Update unpacked extensions manually and reload them on the extensions page.
+If disconnected, check the module and phone permission on Windows, then the port, key, browser profile and extension site access. Pair the extension again when changing profiles. **Отключить и забыть ключ** (Disconnect and forget key) removes the stored key.
+
+This screenshot uses a test port. Keep the port shown by **your own** PocketLink Windows app. The key field is empty in the example.
+
+![Connection port and key fields in the PocketLink YouTube settings](images/browser-options.png)
+
+### Update the extension and keep the connection
+
+**Firefox.** Open `about:addons`, click the gear and select **Check for Updates**. When automatic updates are enabled Firefox checks the feed for you. If an older build has no update URL, install the signed XPI over it. Restart Firefox and check the version in the add-on details. [Mozilla instructions](https://support.mozilla.org/en-US/kb/how-update-add-ons).
+
+**Unpacked extension for Chrome and compatible browsers**
+
+1. Open the extensions page in the same profile. Make sure Developer mode is on and locate **PocketLink YouTube**. Keep the extension installed. Close its options tab.
+2. Download `PocketLink-Chrome-Yandex.zip` from the [current release](https://github.com/olegskorostrel-wq/PocketLink/releases/latest). The instructions bundled inside ZIP 1.5.1 still link to an earlier release. Use the current release link for updates.
+3. Extract the ZIP into the existing extension directory, replacing the extension files. Make sure `manifest.json` is directly inside that directory. If you see an extra nested folder, move its contents up one level.
+4. Click the **circular arrow** next to the switch on the **PocketLink YouTube** card. In Chrome this is at the bottom right. Check the version on the card. Refresh your open YouTube tab and click **Проверить соединение** (Check connection) in the extension options.
+5. If your browser disallows unpacked extensions, respect the profile restrictions. You can use the signed Firefox add-on instead. [Chrome installation and reload instructions](https://developer.chrome.com/docs/extensions/get-started/tutorial/hello-world).
+
+![The PocketLink YouTube 1.5.1 card in Chrome with a reload button next to the switch](images/browser-reload.png)
 
 <a id="power"></a>
 ## 11. Power and event-based shutdown
