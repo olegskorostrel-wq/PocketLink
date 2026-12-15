@@ -53,6 +53,7 @@ class BluetoothPage(act: MainActivity) : Page(act) {
         })
         body.addView(btn(act, "Выбрать сопряжённый ПК") { selectHost() })
         pad.callbacks = object : TouchpadView.Callbacks {
+            override fun canContinueMotion() = shown && registered && host != null && profile != null
             override fun onMove(dx: Int, dy: Int) {
                 var x = dx
                 var y = dy
@@ -169,23 +170,30 @@ class BluetoothPage(act: MainActivity) : Page(act) {
                 val description = BluetoothHidDeviceAppSdpSettings("PocketLink", "Mouse, keyboard and gamepad", "PocketLink", 0, descriptor)
                 val ok = hid.registerApp(description, null, null, act.mainExecutor, object : BluetoothHidDevice.Callback() {
                     override fun onAppStatusChanged(device: BluetoothDevice?, active: Boolean) {
+                        if (!active) pad.cancelGesture()
                         registered = active
                         state.text = if (active) "Готово. Выбери сопряжённый ПК." else "Bluetooth-пульт выключен системой"
                     }
                     override fun onConnectionStateChanged(device: BluetoothDevice, connection: Int) {
-                        host = if (connection == BluetoothProfile.STATE_CONNECTED) device else null
+                        val next = if (connection == BluetoothProfile.STATE_CONNECTED) device else null
+                        if (next != host) pad.cancelGesture()
+                        host = next
                         state.text = if (host != null) "Подключено: " + device.name else "Нет Bluetooth-связи с ПК"
                     }
                 })
                 if (!ok) state.text = state.context.getString(R.string.bt_hid_denied)
             }
-            override fun onServiceDisconnected(type: Int) { profile = null; host = null; registered = false }
+            override fun onServiceDisconnected(type: Int) {
+                pad.cancelGesture()
+                profile = null; host = null; registered = false
+            }
         }, BluetoothProfile.HID_DEVICE)
         if (!accepted) state.text = state.context.getString(R.string.bt_hid_unavailable)
     }
 
     override fun onShow() { shown = true; pad.sensitivity = Prefs.pointerSensitivity }
     override fun onHide() {
+        pad.cancelGesture()
         shown = false
         mouseButtons = 0; gameButtons = 0; axisX = 0; axisY = 0
         rightX = 0; rightY = 0; leftTrigger = -127; rightTrigger = -127

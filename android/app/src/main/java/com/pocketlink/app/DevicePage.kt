@@ -237,7 +237,7 @@ class DevicePage(act: MainActivity, internal val destination: String = "") : Pag
 
         val controls = card(act, 12)
         controls.addView(switchRow(act, "Кнопки громкости", null, Prefs.pcVolumeKeys) { Prefs.pcVolumeKeys = it })
-        controls.addView(actionRow(act, "Настройки тачпада", "Чувствительность и прокрутка") {
+        controls.addView(actionRow(act, "Настройки тачпада", "Чувствительность, движение у края и прокрутка") {
             val box = vbox(act, 14)
             val label = tv(act, "Чувствительность", 15f)
             val slider = android.widget.SeekBar(act).apply {
@@ -254,8 +254,11 @@ class DevicePage(act: MainActivity, internal val destination: String = "") : Pag
             }
             box.addView(label)
             box.addView(slider)
+            box.addView(FunctionSettings.edgeMotionRow(act))
             box.addView(switchRow(act, "Естественная прокрутка", "Палец вниз — содержимое вниз", Prefs.naturalScroll) { Prefs.naturalScroll = it })
-            AlertDialog.Builder(act).setTitle("Тачпад").setView(box).setPositiveButton("Готово", null).show()
+            AlertDialog.Builder(act).setTitle("Тачпад")
+                .setView(android.widget.ScrollView(act).apply { addView(box) })
+                .setPositiveButton("Готово", null).show()
         }, lp(t = 8, ctx = act))
         controls.addView(actionRow(act, "Качество экрана ПК", "Чёткость и скорость трансляции") {
             val options = arrayOf("Экономный · 1280 px, 8 кадров/с", "Чёткий текст · 1920 px, 12 кадров/с", "Максимальная детализация · 2560 px, 15 кадров/с", "Плавность · 1280 px, до 30 кадров/с")

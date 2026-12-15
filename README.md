@@ -4,7 +4,9 @@
 
 Управляйте компьютером с Android, смотрите экран, передавайте файлы между устройствами, используйте телефон как камеру и микрофон. Дома достаточно общей сети. Для доступа через мобильный интернет можно развернуть свой сервер. Для обмена между двумя телефонами компьютер не нужен.
 
-**[Скачать APK](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.16-preview/PocketLink.apk)** · **[Скачать для Windows](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.16-preview/PocketLink-Windows.zip)** · [Все компоненты и версии](#download) · [Как подключить телефон](docs/USER-GUIDE.md#start)
+**[Скачать APK](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.17-preview/PocketLink.apk)** · **[Скачать для Windows](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.17-preview/PocketLink-Windows.zip)** · [Все компоненты и версии](#download) · [Как подключить телефон](docs/USER-GUIDE.md#start)
+
+**Новое в Android 1.16.17** · [Задержите палец у края тачпада](docs/USER-GUIDE.md#edge-motion), чтобы курсор продолжил движение. Отрывать палец и начинать новый жест больше не нужно.
 
 <p>
 <img src="docs/images/home.png" width="29%" alt="Главная PocketLink">
@@ -15,17 +17,17 @@
 <a id="download"></a>
 ## Скачать PocketLink
 
-Для первой пары возьмите **два верхних файла**. Остальные устанавливаются по необходимости. На GitHub в разделе **Assets** в [выпуске Android](https://github.com/olegskorostrel-wq/PocketLink/releases/tag/v1.16.16-preview) и [выпуске Windows](https://github.com/olegskorostrel-wq/PocketLink/releases/tag/windows-v1.14.12) лежит одинаковый комплект.
+Для первого подключения скачайте **два верхних файла** из раздела **Assets** в [выпуске Android 1.16.17](https://github.com/olegskorostrel-wq/PocketLink/releases/tag/v1.16.17-preview). Если уже установлена [Windows 1.14.12](https://github.com/olegskorostrel-wq/PocketLink/releases/tag/windows-v1.14.12), достаточно обновить APK. Остальные компоненты устанавливайте по необходимости.
 
 | Скачать | Для чего нужен файл |
 | --- | --- |
-| **[Android 1.16.16 · APK](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.16-preview/PocketLink.apk)** | Android 10 и новее. Тестовый канал GitHub, код версии 46 |
-| **[Windows 1.14.12 · ZIP](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.16-preview/PocketLink-Windows.zip)** | Windows 10/11 x64. Извлеките всё и запустите `PocketLink.exe` |
-| [Firefox 1.5.1 · XPI](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.16-preview/PocketLink-Firefox.xpi) | Постоянное расширение YouTube с подписью Mozilla, Firefox 142+ |
-| [Chrome и Яндекс Браузер 1.5.1 · ZIP](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.16-preview/PocketLink-Chrome-Yandex.zip) | Распакованное расширение для Chrome 120+ и совместимых версий Яндекс Браузера |
-| [PocketLink Camera 1.1](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.16-preview/PocketLink-Camera-1.1-component.zip) | Компонент виртуальной камеры Windows 11. Сначала попробуйте установку в приложении |
-| [Свой сервер и инструкции · ZIP](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.16-preview/PocketLink-Wake-Helper-1.0.0-sources.zip) | Relay 1.3.1, Wake Helper 1.0.0, примеры служб и оба языка документации |
-| [Контрольные суммы SHA-256](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.16-preview/SHA256SUMS.txt) | Отдельная строка для каждого из шести файлов |
+| **[Android 1.16.17 · APK](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.17-preview/PocketLink.apk)** | Android 10 и новее. Тестовый канал GitHub, код версии 48 |
+| **[Windows 1.14.12 · ZIP](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.17-preview/PocketLink-Windows.zip)** | Windows 10/11 x64. Извлеките всё и запустите `PocketLink.exe` |
+| [Firefox 1.5.1 · XPI](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.17-preview/PocketLink-Firefox.xpi) | Постоянное расширение YouTube с подписью Mozilla, Firefox 142+ |
+| [Chrome и Яндекс Браузер 1.5.1 · ZIP](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.17-preview/PocketLink-Chrome-Yandex.zip) | Распакованное расширение для Chrome 120+ и совместимых версий Яндекс Браузера |
+| [PocketLink Camera 1.1](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.17-preview/PocketLink-Camera-1.1-component.zip) | Компонент виртуальной камеры Windows 11. Сначала попробуйте установку в приложении |
+| [Свой сервер и инструкции · ZIP](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.17-preview/PocketLink-Wake-Helper-1.0.0-sources.zip) | Relay 1.3.1, Wake Helper 1.0.0, примеры служб и оба языка документации |
+| [Контрольные суммы SHA-256](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.17-preview/SHA256SUMS.txt) | Отдельная строка для каждого из шести файлов |
 
 Для проверки загрузки в PowerShell откройте папку с файлом. Подставьте имя скачанного файла и сравните результат с одноимённой строкой списка и хешем актива GitHub.
 
@@ -35,7 +37,7 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\PocketLink-Windows.zip
 
 Если хеш не совпал, остановитесь. При обновлении Android устанавливайте APK поверх приложения, сохраняя данные. Стандартные архивы GitHub **Source code** содержат исходники. Для запуска Windows скачайте именно **PocketLink-Windows.zip**. В публичной части проекта находятся Android, расширения и серверные инструменты. Клиент Windows распространяется в готовом виде.
 
-После распаковки архива сервера откройте **PocketLink.ru.html** или **PocketLink.en.html**. Руководства с иллюстрациями работают офлайн. Для скачивания программ, пакетов Linux и обновлений нужен интернет.
+После распаковки архива сервера откройте **PocketLink.ru.html** или **PocketLink.en.html**. Руководства с иллюстрациями работают офлайн. Для скачивания программ, пакетов Linux и обновлений нужен интернет. Офлайн-руководства описывают версию 1.16.16. Новый жест показан в [актуальной инструкции](docs/USER-GUIDE.md#edge-motion).
 
 ## Первое подключение
 

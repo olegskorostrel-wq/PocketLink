@@ -41,7 +41,7 @@ This is a fresh installation on **Debian 13 with systemd**, Bash, sudo and SSH. 
 <a id="package"></a>
 ## 2. Download and verify
 
-The [server bundle](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.16-preview/PocketLink-Wake-Helper-1.0.0-sources.zip) includes **Relay 1.3.1**, **Wake Helper 1.0.0**, service templates, tests and these guides. The filename version refers to the helper. Use [this release](https://github.com/olegskorostrel-wq/PocketLink/releases/tag/v1.16.16-preview) with Android 1.16.16 and Windows 1.14.12. Older releases may have different contents with the same filename.
+The [server bundle](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.17-preview/PocketLink-Wake-Helper-1.0.0-sources.zip) includes **Relay 1.3.1**, **Wake Helper 1.0.0**, service templates, tests and these guides. The filename version refers to the helper. Use [this release](https://github.com/olegskorostrel-wq/PocketLink/releases/tag/v1.16.17-preview) with Android 1.16.17 and Windows 1.14.12. The archive has not changed since Android 1.16.16, so the commands below keep the pocketlink-1.16.16 folder name. The new touchpad gesture requires no server update.
 
 ```bash
 sudo apt update
@@ -60,7 +60,7 @@ The following block creates a new directory. If it already exists, stop and chec
   umask 077
   mkdir "$HOME/pocketlink-1.16.16"
   cd "$HOME/pocketlink-1.16.16"
-  base='https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.16-preview'
+  base='https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.17-preview'
   zip=PocketLink-Wake-Helper-1.0.0-sources.zip
   curl -fL "$base/SHA256SUMS.txt" -o SHA256SUMS.txt
   curl -fL "$base/$zip" -o "$zip"

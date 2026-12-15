@@ -2,7 +2,7 @@
 
 [Русский](USER-GUIDE.md) · **English** · [Downloads](../README.en.md#download) · [Self-hosting](SELF-HOSTING.en.md) · [Wake-on-LAN](WAKE-ON-LAN.en.md)
 
-For Android **1.16.16**, Windows **1.14.12** and browser add-ons **1.5.1**. The app currently uses Russian labels. This guide gives the label to look for next to its English meaning. Screenshots use test devices. Your names and addresses will differ.
+For Android **1.16.17**, Windows **1.14.12** and browser add-ons **1.5.1**. The app currently uses Russian labels. This guide gives the label to look for next to its English meaning. Screenshots use test devices. Your names and addresses will differ.
 
 | I want to… | Go to |
 | --- | --- |
@@ -22,7 +22,7 @@ For Android **1.16.16**, Windows **1.14.12** and browser add-ons **1.5.1**. The 
 
 For PC control, screen viewing and file transfers, connect both devices to the same trusted network. Ethernet on the PC and Wi-Fi on the phone work together. For Android-to-Android transfers, install the APK on both phones and [skip to nearby sharing](#nearby).
 
-1. Get [the Windows ZIP and Android APK from the same release](https://github.com/olegskorostrel-wq/PocketLink/releases/tag/v1.16.16-preview). On Windows 10/11 x64, **Extract all** into a permanent folder such as `Documents\PocketLink`. Run **PocketLink.exe** there. Keep all adjacent files together. The ZIP includes .NET. The interface needs [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
+1. Get [the Windows ZIP and Android APK from the same release](https://github.com/olegskorostrel-wq/PocketLink/releases/tag/v1.16.17-preview). On Windows 10/11 x64, **Extract all** into a permanent folder such as `Documents\PocketLink`. Run **PocketLink.exe** there. Keep all adjacent files together. The ZIP includes .NET. The interface needs [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
 2. If Windows Firewall prompts you, allow PocketLink on your trusted private network. Leave router ports closed for local use. Reopen the app from the notification area near the clock. Select the Windows features you want in the setup wizard, or skip it.
 3. On Android 10 or later, open **PocketLink.apk**. If Android asks for permission to install unknown apps, allow just the app you used to open the verified APK. You can revoke this permission afterwards. When updating, first try the PC already in your list.
 4. Tap **Настроить под себя** (Customize). Choose a preset, tap **Продолжить** (Continue), review the switches and tap **Сохранить выбор → Подключить компьютер** (Save selection → Connect computer). To reach Home without a PC, choose **Начать пользоваться** (Get started).
@@ -81,7 +81,7 @@ A feature removed from Favorites remains searchable. Disabling a module hides it
 
 | Task | Open Управление (Control) and… |
 | --- | --- |
-| Move the pointer | Open **Тачпад** (Touchpad). Slide one finger to move. Tap to left-click, tap with two fingers to right-click. Hold and move to drag |
+| Move the pointer | Open **Тачпад** (Touchpad). Slide one finger to move. Tap to left-click, tap with two fingers to right-click. Hold in the middle and move to drag |
 | Click precisely | Use **Левая**, **Колесо**, **Правая** for left, middle and right clicks. Slide two fingers to scroll. Adjust sensitivity and scroll direction in remote settings |
 | Type | Open **Клавиатура** (Keyboard) or the **Клавиши** (Keys) tab. Focus the PC field first, then type and send. Check the recipient confirmation if you changed PCs |
 | View the desktop | Under **Экран ПК** (PC screen), choose **Монитор → Старт** (Monitor → Start). Pinch to zoom. Tap **Стоп** to end streaming |
@@ -90,8 +90,14 @@ A feature removed from Favorites remains searchable. Disabling a module hides it
 | Present slides or control music | Open **Презентации** or **Мультимедиа**. In the remote, look for **Показ** (Slides) and **Медиа** (Media). Select the intended PC window |
 | Adjust volume | **Микшер** (Mixer) shows apps and outputs. Check the specific app and device. Note the current system output before changing it. Remote settings can map phone volume buttons to PC volume |
 
+<a id="edge-motion"></a>
+**Keep moving at the edge.** In **Управление → Тачпад** (Control → Touchpad), rest one finger near an edge of the pad for about 0.4 seconds. The arrow shows the direction. The pointer gradually speeds up. Use a corner for diagonal movement. Move back toward the middle or lift your finger to stop. A quick tap still left-clicks.
+
+To drag a window across a large desktop, start the drag in the middle, slide your finger to the edge and hold it there. Lift your finger to drop the window. To turn this feature off, tap the sliders on the remote and switch off **Движение у края** (Edge motion). You can also find it under **Общие настройки → Пульт и экран → Настройки тачпада** (General settings → Remote and screen → Touchpad settings).
+
 <p>
 <img src="images/pad.png" width="29%" alt="Touchpad and mouse buttons">
+<img src="images/pad-edge.png" width="29%" alt="Touchpad arrow showing movement toward the upper right corner">
 <img src="images/screen.png" width="29%" alt="PC screen before starting a stream">
 </p>
 
@@ -193,8 +199,8 @@ Media keys can pause basic playback. For search, tab selection, queues and end-o
 
 ### Installation
 
-- **Firefox 142 or newer.** Download [the signed PocketLink-Firefox.xpi](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.16-preview/PocketLink-Firefox.xpi). Press **Ctrl+Shift+A → gear icon → Install Add-on From File**. Pick the XPI, review permissions and confirm. This is a persistent installation. Remove any temporary copy first. Keep signature checks enabled.
-- **Chrome 120+ and compatible Yandex Browser versions.** [Download the extension ZIP](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.16-preview/PocketLink-Chrome-Yandex.zip) and extract to a permanent folder. Go to `chrome://extensions` or the extensions page in Yandex Browser. Enable Developer mode and select **Load unpacked**. Choose the folder containing `manifest.json`. Managed browsers may restrict this installation method.
+- **Firefox 142 or newer.** Download [the signed PocketLink-Firefox.xpi](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.17-preview/PocketLink-Firefox.xpi). Press **Ctrl+Shift+A → gear icon → Install Add-on From File**. Pick the XPI, review permissions and confirm. This is a persistent installation. Remove any temporary copy first. Keep signature checks enabled.
+- **Chrome 120+ and compatible Yandex Browser versions.** [Download the extension ZIP](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.17-preview/PocketLink-Chrome-Yandex.zip) and extract to a permanent folder. Go to `chrome://extensions` or the extensions page in Yandex Browser. Enable Developer mode and select **Load unpacked**. Choose the folder containing `manifest.json`. Managed browsers may restrict this installation method.
 
 ### First connection
 

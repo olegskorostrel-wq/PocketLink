@@ -111,8 +111,9 @@ object PointerQa {
                 event(v, MotionEvent.ACTION_DOWN,start,0,x,y)
                 event(v, MotionEvent.ACTION_UP,start,duration,x,y)
             }
-            fun two(v: View, x: Float, motion: Boolean = false) {
-                val start = SystemClock.uptimeMillis()-80
+            fun two(v: View, x: Float, motion: Boolean = false, previousDown: Long? = null) {
+                val start = previousDown ?: (SystemClock.uptimeMillis()-80)
+                val elapsedBefore = if (previousDown == null) 0L else SystemClock.uptimeMillis() - start
                 val ids = Array(2) { i -> MotionEvent.PointerProperties().apply {
                     id = i; toolType = MotionEvent.TOOL_TYPE_FINGER
                 } }
@@ -120,17 +121,17 @@ object PointerQa {
                     val points = Array(2) { i -> MotionEvent.PointerCoords().also {
                         it.x = (x + .16f * i) * v.width; it.y = y * v.height; it.pressure = 1f
                     } }
-                    val e = MotionEvent.obtain(start, start + elapsed, action, 2, ids, points, 0, 0, 1f, 1f, 0, 0,
+                    val e = MotionEvent.obtain(start, start + elapsedBefore + elapsed, action, 2, ids, points, 0, 0, 1f, 1f, 0, 0,
                         android.view.InputDevice.SOURCE_TOUCHSCREEN, 0)
                     try { v.dispatchTouchEvent(e) } finally { e.recycle() }
                 }
                 val second = 1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT
-                event(v,MotionEvent.ACTION_DOWN,start,0,x)
+                if (previousDown == null) event(v,MotionEvent.ACTION_DOWN,start,0,x)
                 both(MotionEvent.ACTION_POINTER_DOWN or second, 15, .55f)
                 val y = if (motion) .22f else .55f
                 if (motion) both(MotionEvent.ACTION_MOVE, 43, y)
                 both(MotionEvent.ACTION_POINTER_UP or second, 60, y)
-                event(v,MotionEvent.ACTION_UP,start,80,x,y)
+                event(v,MotionEvent.ACTION_UP,start,elapsedBefore+80,x,y)
             }
             ui {
                 Hub.allow = JSONObject().put("keyboard",true).put("screen",true).put("audio",true)
@@ -143,6 +144,180 @@ object PointerQa {
             }
             shot("remote")
             frames()
+            // Read the same wire format as the PC, including any unexpected clicks after the hold.
+            fun edgeTest(name: String, runCase: () -> Unit) = test(name) {
+                val enabled = Prefs.edgeMotion
+                ui { pad.cancelGesture(); Prefs.edgeMotion = true }
+                frames()
+                try {
+                    runCase()
+                } finally {
+                    ui {
+                        pad.cancelGesture()
+                        Prefs.edgeMotion = enabled
+                        Hub.allow.put("keyboard", true)
+                    }
+                }
+            }
+            fun signal(action: Int, start: Long, x: Float, y: Float) = ui {
+                event(pad, action, start, SystemClock.uptimeMillis() - start, x, y)
+            }
+            fun begin(x: Float, y: Float) = SystemClock.uptimeMillis().also {
+                signal(MotionEvent.ACTION_DOWN, it, x, y)
+            }
+            fun noTail() {
+                Thread.sleep(130)
+                check(frames().isEmpty()) { "motion continued after stop" }
+            }
+            fun direction(items: List<String>, dx: Int, dy: Int) {
+                check(items.size >= 2 && items.all { it.startsWith("p1:") }) { "frames ${items.take(5)}" }
+                val steps = items.map { it.substringAfter(':').split(',').map(String::toInt) }
+                val x = steps.sumOf { it[0] }
+                val y = steps.sumOf { it[1] }
+                check(x.compareTo(0) == dx && y.compareTo(0) == dy) { "delta $x,$y" }
+                if (dx != 0 && dy != 0) check(kotlin.math.abs(kotlin.math.abs(x) - kotlin.math.abs(y)) <= 1)
+            }
+            edgeTest("a short edge tap still clicks and cannot start motion later") {
+                val start = begin(.99f, .5f)
+                Thread.sleep(180)
+                signal(MotionEvent.ACTION_UP, start, .99f, .5f)
+                Thread.sleep(400)
+                check(frames() == left)
+            }
+            for ((dx,dy) in listOf(1 to 0, -1 to 0, 0 to -1, 0 to 1, 1 to -1, -1 to 1, 1 to 1, -1 to -1)) {
+                edgeTest("stationary edge hold moves $dx,$dy without any button") {
+                    val x = .5f + dx * .49f
+                    val y = .5f + dy * .49f
+                    val start = begin(x, y)
+                    if (dx == 1 && dy == 0) {
+                        Thread.sleep(180)
+                        check(frames().isEmpty()) { "moved before dwell" }
+                        Thread.sleep(410)
+                        shot("edge-right")
+                    } else {
+                        Thread.sleep(675)
+                        if (dx == 1 && dy == -1) shot("edge-corner")
+                    }
+                    signal(MotionEvent.ACTION_UP, start, x, y)
+                    direction(frames(), dx, dy)
+                    noTail()
+                }
+            }
+            edgeTest("crossing the edge briefly does not start a timer in the middle") {
+                val start = begin(.5f, .5f)
+                signal(MotionEvent.ACTION_MOVE, start, .99f, .5f)
+                Thread.sleep(140)
+                signal(MotionEvent.ACTION_MOVE, start, .52f, .5f)
+                frames()
+                Thread.sleep(500)
+                signal(MotionEvent.ACTION_UP, start, .52f, .5f)
+                check(frames().isEmpty())
+            }
+            edgeTest("a swipe continues at the edge and stops when the finger returns") {
+                val start = begin(.5f, .5f)
+                signal(MotionEvent.ACTION_MOVE, start, .99f, .5f)
+                frames()
+                Thread.sleep(680)
+                ui { direction(frames(), 1, 0) }
+                signal(MotionEvent.ACTION_MOVE, start, .5f, .5f)
+                frames()
+                noTail()
+                signal(MotionEvent.ACTION_UP, start, .5f, .5f)
+                check(frames().isEmpty())
+            }
+            edgeTest("adding a second finger stops auto movement before scrolling") {
+                val start = begin(.01f, .55f)
+                Thread.sleep(660)
+                ui {
+                    direction(frames(), -1, 0)
+                    two(pad, .01f, true, start)
+                }
+                val scroll = frames()
+                check(scroll.isNotEmpty() && scroll.all { it.startsWith("p2:") })
+                noTail()
+            }
+            edgeTest("Android input dispatch reaches the edge and releases it without a click") {
+                val location = IntArray(2)
+                ui {
+                    pad.getLocationOnScreen(location)
+                    location[0] += pad.width - minOf(pad.width / 18, (13 * pad.resources.displayMetrics.density).toInt())
+                    location[1] += pad.height / 2
+                }
+                val start = SystemClock.uptimeMillis()
+                fun inject(action: Int) {
+                    val e = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action,
+                        location[0].toFloat(), location[1].toFloat(), 0)
+                    e.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+                    try { runner.sendPointerSync(e) } finally { e.recycle() }
+                }
+                inject(MotionEvent.ACTION_DOWN)
+                try { Thread.sleep(740) } finally { inject(MotionEvent.ACTION_UP) }
+                stable(100)
+                direction(frames(), 1, 0)
+                noTail()
+            }
+            edgeTest("leaving the touchpad during an active hold stops the timer") {
+                val start = begin(.5f, .01f)
+                Thread.sleep(650)
+                ui { direction(frames(), 0, -1) }
+                signal(MotionEvent.ACTION_MOVE, start, .5f, -.02f)
+                frames()
+                noTail()
+                signal(MotionEvent.ACTION_UP, start, .5f, -.02f)
+                check(frames().isEmpty())
+            }
+            edgeTest("held drag keeps exactly one button pair through edge motion and cancel") {
+                val start = begin(.5f, .5f)
+                Thread.sleep(ViewConfiguration.getLongPressTimeout()+140L)
+                signal(MotionEvent.ACTION_MOVE, start, .01f, .5f)
+                check(frames().filter { it.startsWith("b") } == listOf("b0:1"))
+                Thread.sleep(650)
+                shot("edge-drag")
+                signal(MotionEvent.ACTION_CANCEL, start, .01f, .5f)
+                val sent = frames()
+                check(sent.last() == "b0:0")
+                direction(sent.dropLast(1), -1, 0)
+                noTail()
+            }
+            edgeTest("loss of input permission stops held movement even before a UI update") {
+                val start = begin(.99f, .5f)
+                Thread.sleep(660)
+                ui { Hub.allow.put("keyboard",false) }
+                direction(frames(), 1, 0)
+                Thread.sleep(130)
+                ui { Hub.allow.put("keyboard",true) }
+                signal(MotionEvent.ACTION_UP, start, .99f, .5f)
+                noTail()
+            }
+            edgeTest("disabling edge motion restores long press to drag on the border") {
+                Prefs.edgeMotion = false
+                val start = begin(.01f, .5f)
+                Thread.sleep(maxOf(650L, ViewConfiguration.getLongPressTimeout()+120L))
+                signal(MotionEvent.ACTION_UP, start, .01f, .5f)
+                check(frames()==left)
+                noTail()
+            }
+            edgeTest("opening settings stops pending edge movement and prevents clicks") {
+                val start = begin(.99f, .5f)
+                ui { remote.openSettings() }
+                stable(560)
+                try {
+                    shot("edge-settings")
+                    val root = requireNotNull(runner.uiAutomation.rootInActiveWindow)
+                    val toggle = root.findAccessibilityNodeInfosByText("Движение у края").single { it.isCheckable }
+                    check(toggle.isChecked)
+                    check(toggle.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK))
+                    stable()
+                    check(!Prefs.edgeMotion)
+                    shot("edge-disabled")
+                } finally {
+                    runner.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+                    stable()
+                }
+                shot("edge-after-switch-off")
+                signal(MotionEvent.ACTION_UP, start, .99f, .5f)
+                check(frames().isEmpty())
+            }
             test("stationary touch at 280 ms clicks exactly once") {
                 ui { tap(pad,280) }
                 val seen = frames()

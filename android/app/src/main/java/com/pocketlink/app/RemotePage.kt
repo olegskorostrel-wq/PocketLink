@@ -20,7 +20,7 @@ import org.json.JSONObject
 class RemotePage(act: MainActivity) : Page(act) {
     fun openSection(index: Int) { setMode(index.coerceIn(0, 2)) }
     override val hasSettings = true
-    override fun openSettings() = FunctionSettings.remote(act) { pad.sensitivity = Prefs.pointerSensitivity }
+    override fun openSettings() = FunctionSettings.remote(act, ::refreshTouchpad)
     private val pad = TouchpadView(act)
     private var gesturePc: PcConnection? = null
     private var buttonPc: PcConnection? = null
@@ -48,6 +48,8 @@ class RemotePage(act: MainActivity) : Page(act) {
                 gesturePc = pointerConnection()
                 return gesturePc != null
             }
+            override fun canContinueMotion() = gesturePc?.isConnected == true && gesturePc === Hub.conn &&
+                Hub.state == Hub.State.ONLINE && Hub.can("keyboard")
             override fun onMove(dx: Int, dy: Int) { gesturePc?.move(dx, dy) }
             override fun onScroll(dx: Int, dy: Int) {
                 val direction = if (Prefs.naturalScroll) 1 else -1
@@ -378,7 +380,11 @@ class RemotePage(act: MainActivity) : Page(act) {
     }
 
     override fun onHide() { cancelPointer(); recipientDialog?.dismiss(); recipientDialog = null }
-    override fun onShow() { buttonPc = Hub.conn; pad.sensitivity = Prefs.pointerSensitivity; applyStatus(); pad.invalidate() }
+    private fun refreshTouchpad() {
+        pad.sensitivity = Prefs.pointerSensitivity
+        pad.invalidate() // Обновить подсказку сразу после закрытия настроек.
+    }
+    override fun onShow() { buttonPc = Hub.conn; refreshTouchpad(); applyStatus() }
     override fun onHub(ev: String, data: Any?) {
         if (ev == "state" || ev == "config") {
             if (Hub.state != Hub.State.ONLINE || buttonPc !== Hub.conn ||

@@ -4,6 +4,12 @@ import android.app.AlertDialog
 import android.widget.SeekBar
 
 object FunctionSettings {
+    fun edgeMotionRow(act: MainActivity) = switchRow(
+        act, "Движение у края",
+        "Задержите палец у края тачпада, чтобы курсор двигался дальше. В углу — по диагонали.",
+        Prefs.edgeMotion, toggleOnRow = true
+    ) { Prefs.edgeMotion = it }
+
     fun remote(act: MainActivity, changed: () -> Unit = {}) {
         val box = vbox(act, 14)
         val label = tv(act, act.getString(R.string.sensitivity_factor, Prefs.pointerSensitivity), 15f)
@@ -16,6 +22,7 @@ object FunctionSettings {
                 override fun onStopTrackingTouch(bar: SeekBar) { changed() }
             })
         })
+        box.addView(edgeMotionRow(act))
         box.addView(switchRow(act, "Естественная прокрутка", null, Prefs.naturalScroll) { Prefs.naturalScroll = it })
         box.addView(switchRow(act, "Кнопки громкости управляют ПК", null, Prefs.pcVolumeKeys) { Prefs.pcVolumeKeys = it })
         AlertDialog.Builder(act).setTitle("Настройки пульта").setView(android.widget.ScrollView(act).apply { addView(box) })

@@ -169,6 +169,10 @@ object Prefs {
         get() = sp.getBoolean("natural_scroll", true)
         set(v) = sp.edit().putBoolean("natural_scroll", v).apply()
 
+    var edgeMotion: Boolean
+        get() = sp.getBoolean("touchpad_edge_motion", true)
+        set(v) = sp.edit().putBoolean("touchpad_edge_motion", v).apply()
+
     var screenWidth: Int
         get() = sp.getInt("screen_width", 1920)
         set(v) = sp.edit().putInt("screen_width", v).apply()

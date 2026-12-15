@@ -41,7 +41,7 @@ Windows ── WSS ──▶ тот же домен                             
 <a id="package"></a>
 ## 2. Загрузка и проверка
 
-В [архиве сервера](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.16-preview/PocketLink-Wake-Helper-1.0.0-sources.zip) есть **Relay 1.3.1**, **Wake Helper 1.0.0**, шаблоны служб, тесты и эти руководства. Номер в имени архива относится к помощнику. Используйте [именно этот выпуск](https://github.com/olegskorostrel-wq/PocketLink/releases/tag/v1.16.16-preview) для Android 1.16.16 и Windows 1.14.12. Файлы с одинаковым именем в более ранних выпусках могут отличаться.
+В [архиве сервера](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.17-preview/PocketLink-Wake-Helper-1.0.0-sources.zip) есть **Relay 1.3.1**, **Wake Helper 1.0.0**, шаблоны служб, тесты и эти руководства. Номер в имени архива относится к помощнику. Используйте [именно этот выпуск](https://github.com/olegskorostrel-wq/PocketLink/releases/tag/v1.16.17-preview) для Android 1.16.17 и Windows 1.14.12. Архив не изменился с выпуска Android 1.16.16, поэтому в командах ниже сохранено имя каталога pocketlink-1.16.16. Для нового жеста тачпада переустанавливать сервер не нужно.
 
 ```bash
 sudo apt update
@@ -60,7 +60,7 @@ npm --version
   umask 077
   mkdir "$HOME/pocketlink-1.16.16"
   cd "$HOME/pocketlink-1.16.16"
-  base='https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.16-preview'
+  base='https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.17-preview'
   zip=PocketLink-Wake-Helper-1.0.0-sources.zip
   curl -fL "$base/SHA256SUMS.txt" -o SHA256SUMS.txt
   curl -fL "$base/$zip" -o "$zip"
