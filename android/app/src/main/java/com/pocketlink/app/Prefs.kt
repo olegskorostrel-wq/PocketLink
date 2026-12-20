@@ -79,7 +79,24 @@ object Prefs {
 
     var autoConnect: Boolean
         get() = sp.getBoolean("auto", true)
-        set(v) = sp.edit().putBoolean("auto", v).apply()
+        set(v) {
+            val edit = sp.edit().putBoolean("auto", v)
+            if (v && !autoConnect) edit.remove("handoff_pc")
+            edit.apply()
+        }
+
+    // Only the last PC is auto-connected. An explicit session handoff survives
+    // app restarts without changing the global auto-connect setting or any key.
+    internal val handoffPending: Boolean get() =
+        sp.getString("handoff_pc", null)?.let { it == sp.getString("last_pc_id", null) } == true
+
+    internal fun pauseAfterHandoff(id: String) {
+        if (id.length == 64 && id == sp.getString("last_pc_id", null))
+            sp.edit().putString("handoff_pc", id).apply()
+    }
+
+    internal fun autoConnectPc(): SavedPc? =
+        if (autoConnect && !handoffPending) lastPc()?.takeIf { it.key != null } else null
 
     var shareNotifs: Boolean
         get() = sp.getBoolean("share_notifs", true)
@@ -213,7 +230,7 @@ object Prefs {
 
     // Preserve the ciphertext and unknown fields of all other devices.
     @Synchronized
-    fun savePc(pc: SavedPc) {
+    fun savePc(pc: SavedPc, connected: Boolean = false) {
         val records = JSONArray(sp.getString("pcs", "[]"))
         val index = (0 until records.length()).firstOrNull {
             val old = records.getJSONObject(it)
@@ -223,7 +240,44 @@ object Prefs {
         }
         records.put(index ?: records.length(), pc.toJson())
         sp.edit().putString("pcs", records.toString()).putString("last_host", pc.host)
-            .putString("last_pc_id", pc.fingerprint).apply()
+            .putString("last_pc_id", pc.fingerprint)
+            .also { if (connected) it.remove("handoff_pc") }.apply()
+    }
+
+    internal const val MAX_DRAFT_BYTES = 128 * 1024
+    private fun draftKey(id: String) = "clipboard_draft_" + id.lowercase()
+
+    // Consult pairing metadata only. Never decrypt another PC's pairing token for the editor.
+    internal fun clipboardTarget(id: String? = null): Pair<String, String>? {
+        val wanted = id ?: sp.getString("last_pc_id", null) ?: return null
+        if (wanted.length != 64) return null
+        val records = JSONArray(sp.getString("pcs", "[]"))
+        for (i in 0 until records.length()) {
+            val pc = records.getJSONObject(i)
+            val key = pc.optString("fingerprint")
+            if (key.equals(wanted, true) && pc.optString("key").isNotEmpty())
+                return key to pc.optString("name").ifBlank { "Компьютер" }
+        }
+        return null
+    }
+
+    /** null means the saved draft cannot be read. Do not silently overwrite it. */
+    @Synchronized
+    internal fun clipboardDraft(id: String): String? {
+        if (clipboardTarget(id) == null) return null
+        val value = sp.getString(draftKey(id), null) ?: return ""
+        val prefix = id.lowercase() + "\n"
+        return SecretStore.read(value)?.takeIf { it.startsWith(prefix) }?.removePrefix(prefix)
+    }
+
+    internal fun saveClipboardDraft(id: String, text: String): Boolean {
+        if (text.toByteArray().size > MAX_DRAFT_BYTES) return false
+        val encoded = if (text.isEmpty()) null else SecretStore.protect(id.lowercase() + "\n" + text)
+        // Do not let a queued write resurrect the draft of a forgotten computer.
+        return synchronized(this) {
+            if (clipboardTarget(id) == null) return false
+            sp.edit().putString(draftKey(id), encoded).commit()
+        }
     }
 
     @Synchronized
@@ -237,8 +291,9 @@ object Prefs {
         val wasSelected = lastPc()?.fingerprint == pc.fingerprint
         records.remove(index)
         val edit = sp.edit().putString("pcs", records.toString())
+        if (pc.fingerprint.length == 64) edit.remove(draftKey(pc.fingerprint))
         // Never silently redirect queued shares or Wake-on-LAN to another PC.
-        if (wasSelected) edit.remove("last_host").putString("last_pc_id", "")
+        if (wasSelected) edit.remove("last_host").putString("last_pc_id", "").remove("handoff_pc")
         edit.apply()
     }
 

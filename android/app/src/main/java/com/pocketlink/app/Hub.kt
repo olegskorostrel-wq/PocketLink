@@ -45,8 +45,8 @@ object Hub {
     var pcName = ""
     var pcHost = ""
     var pcOs = ""
-    var allow = JSONObject()
-    var commands = JSONArray()
+    @Volatile var allow = JSONObject()
+    @Volatile var commands = JSONArray()
     var macs = listOf<String>()
     var status: JSONObject? = null
     var lastError = ""
@@ -63,7 +63,13 @@ object Hub {
     val connectedId: String? get() = activeFingerprint.takeIf { state == State.ONLINE && it.length == 64 }
     private var attemptStarted = 0L
     private val relayDelays = RelayRetryGate()
-    val connectionLabel: String get() = if (conn?.viaRelay == true) LocalNetwork.internetLabel() else "Локальная сеть"
+    @Volatile private var usbOnly = false
+    @Volatile internal var tabletSink: ((ByteArray) -> Unit)? = null
+    val connectionLabel: String get() = when {
+        conn?.viaUsb == true -> "USB"
+        conn?.viaRelay == true -> LocalNetwork.internetLabel()
+        else -> "Локальная сеть"
+    }
     internal fun connectingTo(id: String) = state == State.CONNECTING && targetPc?.fingerprint == id
     private var discovering = false
     private var lastDiscovery = 0L
@@ -109,7 +115,7 @@ object Hub {
     fun transfers(): List<Transfer> = synchronized(transferMap) { transferMap.values.toList().asReversed() }
 
     fun can(what: String): Boolean = allow.optBoolean(what, false)
-    private var pcModules=JSONObject()
+    @Volatile private var pcModules=JSONObject()
     var supportsWindowsEvents=false
         private set
     var supportsAutomationAudio=false
@@ -117,6 +123,12 @@ object Hub {
     var supportsProfiles=false
         private set
     var supportsScenarioTransfer=false
+        private set
+    var supportsTablet = false
+        private set
+    var tabletEnabled = false
+        private set
+    var tabletReserved = false
         private set
     var supportsPowerTimer=false
         private set
@@ -129,11 +141,14 @@ object Hub {
         supportsProfiles=m.optBoolean("profilesSupported",false)
         supportsScenarioTransfer=m.optBoolean("scenarioTransfer",false)
         supportsPowerTimer=m.optBoolean("powerTimerSupported",false)
+        supportsTablet = m.optBoolean("tabletSupported") && (conn?.viaUsb != true || m.optBoolean("tabletUsb"))
+        tabletEnabled = m.optBoolean("tabletEnabled")
+        tabletReserved = m.optBoolean("tabletReserved")
         pcProfiles=m.optJSONObject("profiles")?:JSONObject()
         val modules=m.optJSONArray("modules")?:return
         pcModules=JSONObject().also{o->ScenarioRules.objects(modules).forEach{o.put(it.optString("id"),it.optBoolean("enabled"))}}
         if(!remoteModuleEnabled("camera"))PhoneCameraService.stop(app)
-        Features.refresh();PlNotificationListener.refresh(app)
+        Features.refresh()
     }
 
     // ---------- подключение ----------
@@ -142,9 +157,7 @@ object Hub {
     fun autoConnectIfNeeded() {
         main.post {
             if (state != State.OFF || wantOnline) return@post
-            if (!Prefs.autoConnect) return@post
-            val pc = Prefs.lastPc() ?: return@post
-            if (pc.key == null) return@post
+            val pc = Prefs.autoConnectPc() ?: return@post
             // Check and claim the connection in this same main-loop turn. Another posted
             // connect used to race onStart, network callbacks and service restoration.
             connectOnMain(pc.host, null, pc.fingerprint)
@@ -153,6 +166,15 @@ object Hub {
 
     /** pin != null: сопряжение по коду, иначе по сохранённому ключу. */
     fun connectSaved(pc: SavedPc) = connect(pc.host, null, pc.fingerprint)
+
+    fun connectTabletUsb(pc: SavedPc) {
+        main.post {
+            if (Modules.enabled(app,"tablet") && pc.key != null && pc.fingerprint.length == 64)
+                connectOnMain(pc.host, null, pc.fingerprint, usb = true)
+        }
+    }
+
+    internal fun closeTabletUsb() { if (usbOnly) disconnectNow() }
 
     fun forget(pc: SavedPc) {
         if (targetPc?.fingerprint == pc.fingerprint || pin?.substringAfter('.') == pc.fingerprint) {
@@ -170,7 +192,7 @@ object Hub {
         main.post { connectOnMain(h, pinCode, savedId) }
     }
 
-    private fun connectOnMain(h: String, pinCode: String?, savedId: String?) {
+    private fun connectOnMain(h: String, pinCode: String?, savedId: String?, usb: Boolean = false) {
         if (!inited) return
         val address = h.trim()
         val saved = when {
@@ -194,6 +216,10 @@ object Hub {
         supportsProfiles = false
         supportsScenarioTransfer = false
         supportsPowerTimer = false
+        supportsTablet = false
+        tabletEnabled = false
+        tabletReserved = false
+        usbOnly = usb
         macs = emptyList()
         wantOnline = true
         LinkService.start(app)
@@ -208,6 +234,7 @@ object Hub {
     fun disconnect() { main.post { disconnectNow() } }
 
     private fun disconnectNow(keepService: Boolean = false) {
+        usbOnly = false
         wantOnline = false
         main.removeCallbacks(retry)
         main.removeCallbacks(networkRetry)
@@ -230,7 +257,7 @@ object Hub {
         main.removeCallbacks(networkRetry)
         val id = targetPc?.fingerprint.orEmpty()
         val now = android.os.SystemClock.elapsedRealtime()
-        val remaining = if (pin == null) relayDelays.remaining(id, now) else 0L
+        val remaining = if (pin == null && !usbOnly) relayDelays.remaining(id, now) else 0L
         if (remaining > 0) {
             val allowDirect = tryLocal && Prefs.relayFor(id).let {
                 !it.enabled || !it.only && LocalNetwork.hasLocalRoute(host)
@@ -280,7 +307,7 @@ object Hub {
             mode = Proto.AUTH_KEY; secret = Base64.decode(key, Base64.NO_WRAP)
         }
         activeFingerprint = fingerprint
-        c.connect(host, mode, secret, Prefs.deviceId, Prefs.deviceName, fingerprint, permitRelay = remaining == 0L)
+        c.connect(host, mode, secret, Prefs.deviceId, Prefs.deviceName, fingerprint, permitRelay = remaining == 0L && !usbOnly, usb = usbOnly)
     }
 
     private fun scheduleRetry(reason: String, previous: PcConnection?) {
@@ -336,6 +363,7 @@ object Hub {
     }
     private fun networkChanged(localChanged: Boolean) {
         main.post {
+            if (usbOnly) return@post
             if (!wantOnline) { autoConnectIfNeeded(); return@post }
             // A VPN or mobile default-route change must not interrupt a working LAN session.
             if (!localChanged && state == State.ONLINE && conn?.viaRelay != true) return@post
@@ -363,6 +391,11 @@ object Hub {
 
     private fun updateLinkState(s: State) {
         state = s
+        if (s != State.ONLINE) {
+            shareReadyFor = null
+            supportsShareAck = false
+            resetClipboardRequests()
+        }
         emit("state")
         if (serviceAlive) Notifier.refreshLink(app)
     }
@@ -381,8 +414,6 @@ object Hub {
                 pcHost = host
                 updateLinkState(State.ONLINE)
                 sendHello()
-                Features.start()
-                for (upload in uploads.values) resumeUpload(upload)
             }
         }
 
@@ -393,7 +424,15 @@ object Hub {
                 val previous = conn
                 conn = null
                 status = null
-                scheduleRetry(reason,previous)
+                if (usbOnly) {
+                    // A broken cable must not start a screen stream on mobile data.
+                    usbOnly = false
+                    wantOnline = false
+                    lastError = if (reason.contains("сертификат")) reason
+                        else "USB отключён. Проверьте кабель, разрешение планшета и нажмите «Подготовить USB» на ПК."
+                    goOffline(lastError)
+                    LinkService.stop(app)
+                } else scheduleRetry(reason,previous)
             }
         }
 
@@ -402,7 +441,10 @@ object Hub {
                 if (!live()) return@post
                 wantOnline = false
                 conn = null
-                val msg = when (reason) {
+                val msg = if (usbOnly) {
+                    usbOnly = false
+                    "ПК не подтвердил USB. Проверьте выбранный компьютер и сопряжение по Wi-Fi."
+                } else when (reason) {
                     Proto.FAIL_UNKNOWN -> {
                         // ПК забыл этот телефон: старый ключ бесполезен
                         targetPc?.takeIf { pin == null }?.let { it.key = null; Prefs.savePc(it) }
@@ -418,19 +460,14 @@ object Hub {
         }
 
         override fun onClipboard(text: String) {
-            main.post {
-                if (!live()) return@post
-                lastClipFromPc = text
-                try {
-                    val cm = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    cm.setPrimaryClip(ClipData.newPlainText("PocketLink", text))
-                } catch (_: Exception) { }
-                emit("clip", text)
-            }
+            main.post { if (live()) applyRemoteClip(text) }
         }
-
         override fun onJson(msg: JSONObject) {
             if (live()) onMessage(msg, g)
+        }
+
+        override fun onTablet(packet: ByteArray) {
+            if (live()) tabletSink?.invoke(packet)
         }
 
         override fun onScreen(jpeg: ByteArray) {
@@ -443,13 +480,23 @@ object Hub {
                 if (t.id.startsWith("d") && synchronized(transferMap) { transferMap[t.id] === t }) emit("transfer",t)
                 return
             }
-            if (t.id.startsWith("u") && !uploads.containsKey(t.id.substring(1))) return
+            if (t.id.startsWith("u")) {
+                val owner = uploads[t.id.substring(1)] ?: return
+                if (owner.fingerprint != activeFingerprint) return
+                t.recipient = owner.fingerprint
+            }
             if (t.id.startsWith("u") && t.state == "done") {
                 val id = t.id.substring(1); uploads.remove(id); uploadRetries.remove(id); work.execute { outbox.remove(id) }
             } else if (t.id.startsWith("u") && t.state == "failed") {
                 val id = t.id.substring(1)
                 val count = uploadRetries.merge(id, 1) { a,b -> a+b } ?: 1
-                main.postDelayed({ if (live() && wantOnline) uploads[id]?.let { resumeUpload(it) } }, minOf(1500L * count, 30000L))
+                t.nextUploadRetry(count)?.let { delay ->
+                    main.postDelayed({
+                        if (live() && wantOnline && uploadRetries[id] == count &&
+                            synchronized(transferMap) { transferMap[t.id] === t && t.state == "failed" })
+                            uploads[id]?.let { resumeUpload(it) }
+                    }, delay)
+                }
             }
             publishTransfer(t)
         }
@@ -468,7 +515,10 @@ object Hub {
 
     fun sendAppearance() { send(appearanceJson().put("t", "appearance.set")) }
     fun moduleCapabilities()=JSONObject().also{o->Modules.all.forEach{o.put(it.id,Modules.enabled(app,it.id))}}
-    fun sendCapabilities(){send(JSONObject().put("t","capabilities").put("modules",moduleCapabilities()).put("perms",Features.permsJson()))}
+    fun sendCapabilities() {
+        send(JSONObject().put("t","capabilities").put("modules",moduleCapabilities())
+            .put("perms",Features.permsJson()).put("sharing", Features.sharingJson()))
+    }
 
     private fun sendHello() {
         val bat = Features.batteryJson()
@@ -479,6 +529,7 @@ object Hub {
                 .put("appearance", appearanceJson())
                 .put("battery", bat)
                 .put("perms", Features.permsJson())
+                .put("sharing", Features.sharingJson())
                 .put("modules",moduleCapabilities())
         )
     }
@@ -488,30 +539,32 @@ object Hub {
             "hello" -> main.post { if (g == gen) handleHello(m) }
             "pc.config" -> main.post {
                 if (g != gen) return@post
+                val filesAllowed = can("files")
                 m.optJSONObject("allow")?.let { allow = it }
                 m.optJSONArray("commands")?.let { commands = it }
                 receiveModules(m)
+                if (!can("clipboard")) resetClipboardRequests()
                 emit("config")
-                for (upload in uploads.values) resumeUpload(upload)
+                if (!filesAllowed && can("files")) retryForConnectedPc()
             }
             "pc.status" -> main.post { if (g == gen) { status = m; emit("status", m) } }
             "clip.apply" -> main.post {
                 if (g != gen) return@post
-                var ok = false
-                val text = m.optString("text")
-                if (can("clipboard") && text.toByteArray(Charsets.UTF_8).size <= 128 * 1024) {
-                    try {
-                        val cm = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText("PocketLink", text))
-                        lastClipFromPc = text
-                        emit("clip", text)
-                        ok = true
-                    } catch (_: Exception) { }
-                }
+                val text=m.optString("text")
+                val ok=text.toByteArray(Charsets.UTF_8).size<=128*1024 && applyRemoteClip(text)
                 send(JSONObject().put("t", "clip.applied").put("id", m.optInt("id")).put("ok", ok))
             }
-            "session.disconnect" -> main.post { if (g == gen) disconnect() }
-            "clip.pc.result" -> main.post { if (g == gen) toast(m.optString("message")) }
+            "session.disconnect" -> main.post {
+                if (g != gen) return@post
+                if (m.optBoolean("handoff")) Prefs.pauseAfterHandoff(activeFingerprint)
+                // Apply the stop in this turn, before EOF can queue another retry.
+                disconnectNow()
+            }
+            "clip.pc.result" -> main.post {
+                if (g != gen) return@post
+                finishClipRequest()
+                toast(m.optString("message"))
+            }
             "clip.ack" -> main.post {
                 if (g == gen && pendingClipboard.remove(m.optInt("id"))) {
                     toast(if (m.optBoolean("ok")) "Получено на ПК" else "Не удалось записать в буфер ПК")
@@ -520,10 +573,11 @@ object Hub {
             "fs.error" -> main.post { if (g == gen) toast(m.optString("message").take(180)) }
             "denied" -> main.post {
                 if (g != gen) return@post
+                if (m.optString("what") == "clipboard") resetClipboardRequests()
                 // Pending screens and foreground services must be able to stop waiting immediately.
                 for (o in observers) o.onHub("json", m)
                 // Отказ мыши показывается на активном пульте или экране с пояснением.
-                if (m.optString("what") != "mouse") toast(deniedText(m.optString("what")))
+                if (m.optString("what") != "mouse") toast(deniedText(m.optString("what"), m.optString("reason")))
             }
             "ping" -> main.post {
                 if (g == gen) {
@@ -533,21 +587,29 @@ object Hub {
             }
             else -> {
                 // функции телефона; остальное (fs.list, apps.list, proc.list, screen.info…) отдаём экранам
-                if (!Features.handle(m)) main.post {
-                    if (g == gen) for (o in observers) o.onHub("json",m)
+                main.post {
+                    if (g != gen) return@post
+                    if (!Features.handle(m) || t == "share.text") for (o in observers) o.onHub("json",m)
                 }
-                else if (t == "share.text") emit("json", m)
             }
         }
     }
 
-    private fun deniedText(what: String) = when (what) {
+    private fun deniedText(what: String, reason: String = "") = when (what) {
         "microphone" -> "На ПК запрещён микрофон для этого телефона"
         "camera" -> "На ПК запрещена камера для этого телефона"
         "desktop" -> "На ПК отключён мониторинг"
         "mirror" -> "На ПК отключено управление телефоном"
-        "keyboard" -> "На ПК запрещены мышь и клавиатура"
+        "keyboard" -> when (reason) {
+            "invalid" -> "ПК не распознал сочетание. Проверьте клавишу и модификаторы."
+            "length" -> "Текст слишком длинный для ввода. Передайте его через буфер обмена."
+            "blocked" -> "Windows не приняла ввод. Проверьте активное окно. Если оно запущено от администратора, используйте клавиатуру ПК."
+            "partial" -> "Windows приняла только часть ввода. Проверьте результат на ПК перед повтором."
+            else -> "На ПК запрещены мышь и клавиатура"
+        }
+        "audio" -> "На ПК запрещено управление звуком"
         "files" -> "На ПК запрещён доступ к файлам"
+        "clipboard" -> "На ПК запрещён доступ к буферу обмена"
         "power" -> "На ПК запрещено управление питанием"
         "commands" -> "На ПК запрещены команды и программы"
         "processes" -> "На ПК запрещён диспетчер задач"
@@ -558,9 +620,6 @@ object Hub {
     private fun handleHello(m: JSONObject) {
         pcName = m.optString("name")
         pcOs = m.optString("os")
-        m.optJSONObject("allow")?.let { allow = it }
-        m.optJSONArray("commands")?.let { commands = it }
-        receiveModules(m)
         val ml = mutableListOf<String>()
         m.optJSONArray("mac")?.let { a ->
             for (i in 0 until a.length()) a.optJSONObject(i)?.optString("mac")?.takeIf { it.isNotEmpty() }?.let { ml += it }
@@ -570,11 +629,25 @@ object Hub {
         val key = m.optString("key").ifEmpty { prev?.key }
         val fingerprint = activeFingerprint.takeIf { it.length == 64 } ?: return
         targetPc = SavedPc(host, pcName, key, ml, fingerprint)
-        Prefs.savePc(targetPc!!)
+        Prefs.savePc(targetPc!!, connected = true)
         pin = null // после сопряжения дальше работаем по ключу
+        // Publish capabilities only after pinning the identity for this connection.
+        receiveModules(m)
+        allow = m.optJSONObject("allow") ?: JSONObject()
+        shareReadyFor = conn
+        supportsShareAck = m.optBoolean("shareTextAck")
+        m.optJSONArray("commands")?.let { commands = it }
+        Features.start()
         if (serviceAlive) Notifier.refreshLink(app)
         emit("config")
-        for (upload in uploads.values) resumeUpload(upload)
+        retryForConnectedPc()
+    }
+
+    private fun retryForConnectedPc() {
+        for (upload in uploads.values) if (upload.fingerprint == activeFingerprint) {
+            uploadRetries.remove(upload.id)
+            resumeUpload(upload)
+        }
     }
 
     fun send(o: JSONObject) { conn?.sendJson(o) }
@@ -585,8 +658,74 @@ object Hub {
         send(o)
     }
 
+    // Only the active PC with a current clipboard permission may change the system buffer.
+    internal fun applyRemoteClip(text:String):Boolean {
+        if (state!=State.ONLINE || !can("clipboard") || text.isEmpty()) return false
+        return try {
+            val cm=app.getSystemService(ClipboardManager::class.java)
+            cm.setPrimaryClip(ClipData.newPlainText("PocketLink",text))
+            lastClipFromPc=text
+            finishClipRequest()
+            val source=conn
+            main.post {
+                if(source!=null && conn===source && state==State.ONLINE && can("clipboard"))
+                    for(observer in observers) observer.onHub("clip",text)
+            }
+            true
+        } catch (_:Exception) { false }
+    }
+
+    /** Do not resolve content URIs or send items flagged as sensitive by their source. */
+    fun readClipboard(cm:ClipboardManager, manual:Boolean=false):String? {
+        fun unavailable(reason:String):String? { if(manual) toast(reason); return null }
+        if(state!=State.ONLINE)return unavailable("Нет связи с ПК")
+        if(!can("clipboard"))return unavailable(deniedText("clipboard"))
+        val item=runCatching { cm.primaryClip }.getOrNull()
+        if(item==null || item.itemCount==0)return unavailable("Буфер обмена пуст")
+        if(item.description.extras?.getBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE)==true)
+            return unavailable("Текст помечен как конфиденциальный. PocketLink не отправляет его на ПК.")
+        if(!manual && item.description.label?.toString()=="PocketLink")return null
+        val content=item.getItemAt(0)
+        val text=content.text?.toString() ?: content.uri?.takeIf { it.scheme=="https" || it.scheme=="http" }?.toString()
+        return text?.takeIf { it.isNotEmpty() } ?: unavailable("В буфере обмена нет текста")
+    }
+
+    private var clipRequestTimeout: Runnable? = null
+    val requestingClip get() = clipRequestTimeout != null
+
+    private fun finishClipRequest() {
+        val pending = clipRequestTimeout ?: return
+        main.removeCallbacks(pending)
+        clipRequestTimeout = null
+        emit("clip.request")
+    }
+
+    private fun resetClipboardRequests() {
+        pendingClipboard.clear()
+        finishClipRequest()
+    }
+
+    fun requestCurrentClipboard() {
+        if (requestingClip) return
+        val source = conn
+        if (state != State.ONLINE || source?.isConnected != true) { toast("Нет связи с ПК"); return }
+        if (!can("clipboard")) { toast(deniedText("clipboard")); return }
+        val timeout = Runnable {
+            finishClipRequest()
+            if (conn === source && state == State.ONLINE) toast("ПК не ответил. Повторите запрос буфера.")
+        }
+        clipRequestTimeout = timeout
+        main.postDelayed(timeout, 10000)
+        emit("clip.request")
+        source.sendJson(JSONObject().put("t", "clip.pc.request"))
+    }
+
+    fun sendCurrentClipboard() {
+        readClipboard(app.getSystemService(ClipboardManager::class.java),manual=true)?.let(::sendClipboardManually)
+    }
+
     fun sendClipboard(text: String): Boolean {
-        if (text.isEmpty()) return false
+        if (state!=State.ONLINE || !can("clipboard") || text.isEmpty()) return false
         if (isFromPc(text)) return false
         return conn?.takeIf { it.isConnected }?.sendClipboard(text) ?: false
     }
@@ -594,17 +733,33 @@ object Hub {
     private var clipboardSequence = 0
     private val pendingClipboard = mutableSetOf<Int>()
 
-    fun sendClipboardManually(text: String) {
-        if (text.isEmpty()) { toast("Буфер обмена пуст"); return }
+    // The TCP connection can be online before this session's permissions arrive.
+    private var shareReadyFor: PcConnection? = null
+    private var supportsShareAck = false
+    internal val shareReady get() = state == State.ONLINE && conn != null && shareReadyFor === conn
+
+    fun sendClipboardManually(text: String) { enqueueClipboard(text, false) }
+    internal fun sendSharedText(text: String) = shareReady && enqueueClipboard(text, true)
+
+    private fun enqueueClipboard(text: String, shared: Boolean): Boolean {
+        fun fail(reason: String): Boolean { toast(reason); return false }
+        if (state!=State.ONLINE) return fail("Нет связи с ПК")
+        if (!can("clipboard")) return fail(deniedText("clipboard"))
+        if (text.isEmpty()) return fail("Буфер обмена пуст")
+        if ('\u0000' in text) return fail("В тексте есть нулевой символ. Передайте его файлом.")
+        if (text.length > Proto.MAX_FRAME - 16 || text.toByteArray().size > Proto.MAX_FRAME - 16)
+            return fail("Текст слишком большой. Передайте его файлом.")
+        if (pendingClipboard.size >= 8) return fail("Дождитесь ответа ПК")
+        if (clipboardSequence == Int.MAX_VALUE) clipboardSequence = 0
         val id = ++clipboardSequence
-        if (conn?.requestClipboard(text, id) != true) {
-            toast(if (state == State.ONLINE) "Не удалось отправить буфер" else "Нет связи с ПК")
-            return
-        }
+        val queued = if (shared && supportsShareAck) conn?.requestSharedText(text, id)
+                     else conn?.requestClipboard(text, id)
+        if (queued != true) return fail(if (state == State.ONLINE) "Не удалось отправить буфер" else "Нет связи с ПК")
         pendingClipboard += id
         main.postDelayed({
             if (pendingClipboard.remove(id)) toast("ПК не подтвердил получение")
         }, 6000)
+        return true
     }
 
     // ---------- файлы ----------
@@ -615,9 +770,30 @@ object Hub {
         return id?.lowercase()?.takeIf { it.length == 64 }
     }
 
-    fun sendUri(uri: Uri, relativeName: String? = null, destination: String? = shareDestination()): Boolean {
+    fun sendUri(uri: Uri, relativeName: String? = null, destination: String? = shareDestination(), gallery: Features.Grant? = null): Boolean =
+        prepareUpload(uri, relativeName, destination, gallery, savedSelection = false)
+
+    // Only the explicit Android share chooser can queue for a different saved PC.
+    // Normal pickers, folder uploads and gallery requests retain their live target checks.
+    internal fun queueSharedFiles(uris: List<Uri>, fingerprint: String): Int {
+        if (Prefs.pcById(fingerprint)?.key == null) {
+            toast("Этот компьютер больше не сопряжён. Выберите получателя заново.")
+            return 0
+        }
+        var accepted = 0
+        for (uri in uris) {
+            if (!prepareUpload(uri, null, fingerprint, null, savedSelection = true)) break
+            accepted++
+        }
+        return accepted
+    }
+
+    private fun prepareUpload(uri: Uri, relativeName: String?, destination: String?, gallery: Features.Grant?, savedSelection: Boolean): Boolean {
+        fun stillAllowed() = gallery == null || (gallery.fingerprint == destination && gallery.active() && can("files"))
+        if (!stillAllowed()) return false
         if (destination == null) { toast("Сначала подключите ПК в настройках"); return false }
-        if (destination != shareDestination()) {
+        val current = destination == shareDestination()
+        if (!savedSelection && !current) {
             toast("Выбран другой ПК. Отправка остановлена.")
             return false
         }
@@ -633,11 +809,15 @@ object Hub {
             transferMap[stageId] = stage
         }
         emit("transfer",stage)
-        connectForShare()
+        if (current) connectForShare()
         preparation.execute {
             if (stage.state == "cancelled") return@execute
             val power = TransferPower.acquire()
             try {
+                if (!stillAllowed()) {
+                    cancelUpload(stageId)
+                    return@execute
+                }
                 val cr = app.contentResolver
                 var name = uri.lastPathSegment ?: "file"
                 runCatching { cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
@@ -653,12 +833,13 @@ object Hub {
                         reported = now
                         emit("transfer",stage)
                     }
-                    stage.state != "cancelled"
+                    stage.state != "cancelled" && stillAllowed()
                 }) { cr.openInputStream(uri) }
                 val upload = Upload(item.id, Uri.fromFile(item.file), item.name, item.size, item.hash, item.fingerprint)
                 // Keep the staging row (and its cancel button) until its replacement is ready.
                 // Reconnect must never see an upload before the corresponding queued row exists.
                 main.post {
+                    if (!stillAllowed()) cancelUpload(stageId)
                     val cancelled = synchronized(transferMap) {
                         if (stage.state == "cancelled") true else {
                             transferMap.remove(stageId)
@@ -671,6 +852,11 @@ object Hub {
                     else resumeUpload(upload)
                 }
             } catch (e: Exception) {
+                if (!stillAllowed()) {
+                    cancelUpload(stageId)
+                    return@execute
+                }
+                gallery?.send("photo.error")
                 val reason = when {
                     e is SecurityException -> "Android не дал прочитать файл. Выберите его заново через системное меню."
                     e is java.io.FileNotFoundException -> "Файл перемещён или недоступен. Проверьте источник."
@@ -708,13 +894,19 @@ object Hub {
 
     private fun showQueued(upload: Upload) {
         if (uploads[upload.id] !== upload) return
-        val transfer = Transfer("u" + upload.id, false, upload.name, upload.size).apply { state = "queued" }
+        val transfer = Transfer("u" + upload.id, false, upload.name, upload.size).apply {
+            recipient = upload.fingerprint
+            state = "queued"
+        }
         publishTransfer(transfer)
     }
 
     private fun resumeUpload(upload: Upload) {
-        if (uploads[upload.id] !== upload || activeFingerprint != upload.fingerprint || !can("files")) return
-        conn?.takeIf { it.isConnected }?.upload(upload.id, upload.name, upload.size, upload.hash) {
+        // A PC switch can replace conn between checking the selected PC and dispatching a file.
+        val target = conn ?: return
+        if (uploads[upload.id] !== upload || activeFingerprint != upload.fingerprint ||
+            !target.connectedTo(upload.fingerprint) || !can("files")) return
+        target.upload(upload.id, upload.name, upload.size, upload.hash) {
             app.contentResolver.openInputStream(upload.uri)
         }
     }
@@ -730,14 +922,28 @@ object Hub {
         val id = transferId.substring(1)
         val owner = uploads.remove(id)
         uploadRetries.remove(id)
-        synchronized(transferMap) { transferMap[transferId]?.state = "cancelled" }
+        synchronized(transferMap) { transferMap[transferId]?.apply { detail = ""; state = "cancelled" } }
         emit("transfer")
         work.execute { outbox.remove(id) }
-        if (owner != null && activeFingerprint == owner.fingerprint) conn?.cancelUpload(id)
+        val target = conn
+        if (owner != null && target?.connectedTo(owner.fingerprint) == true)
+            target.cancelUpload(id, notifyPeer = can("files"))
     }
+
+    internal fun uploadDestination(transferId: String): String? =
+        if (transferId.startsWith("u")) uploads[transferId.drop(1)]?.fingerprint else null
 
     fun retryUpload(transferId: String) {
         val upload = uploads[transferId.removePrefix("u")] ?: return
+        if (shareDestination() != upload.fingerprint) {
+            toast("Файл ждёт подключения к выбранному компьютеру.")
+            return
+        }
+        if (state == State.ONLINE && !can("files")) {
+            toast("На ПК отключена передача файлов. Проверьте разрешения этого устройства.")
+            return
+        }
+        uploadRetries.remove(upload.id)
         connectForShare()
         resumeUpload(upload)
     }

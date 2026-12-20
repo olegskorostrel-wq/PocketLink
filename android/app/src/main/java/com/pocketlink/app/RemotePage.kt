@@ -1,6 +1,7 @@
 package com.pocketlink.app
 
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.FrameLayout
@@ -24,6 +25,8 @@ class RemotePage(act: MainActivity) : Page(act) {
     private val pad = TouchpadView(act)
     private var gesturePc: PcConnection? = null
     private var buttonPc: PcConnection? = null
+    private var keyboardAllowed = false
+    private var audioAllowed = false
     private val mouseKeys = mutableMapOf<Int,TextView>()
     private val panel = FrameLayout(act)
     private lateinit var scroller: ScrollView
@@ -34,11 +37,12 @@ class RemotePage(act: MainActivity) : Page(act) {
     private lateinit var muteBtn: ImageView
     private var seekTracking = false
     private var recipientDialog: android.app.AlertDialog? = null
+    private var recipientPermission: String? = null
 
     private lateinit var titleView: TextView
     private lateinit var subView: TextView
     private lateinit var playBtn: ImageView
-    private lateinit var seek: SeekBar
+    private lateinit var seek: VolumeSlider
     private lateinit var volText: TextView
 
     override val root: View = vbox(act).also { r ->
@@ -136,13 +140,61 @@ class RemotePage(act: MainActivity) : Page(act) {
     private fun pointerConnection(): PcConnection? {
         val pc = Hub.conn
         return when {
-            Hub.state != Hub.State.ONLINE || pc == null -> { act.pointerProblem("offline"); null }
+            Hub.state != Hub.State.ONLINE || pc?.isConnected != true -> { act.pointerProblem("offline"); null }
             !Hub.can("keyboard") -> { act.pointerProblem("permission"); null }
             else -> pc
         }
     }
 
+    private class VolumeSlider(context: android.content.Context) : SeekBar(context) {
+        // In a ScrollView Android can delay startTrackingTouch until ACTION_UP.
+        // A cancelled gesture must never turn into a fresh drag on a new PC.
+        private var touchPc: PcConnection? = null
+
+        override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) touchPc = Hub.conn
+            if (touchPc == null || touchPc !== Hub.conn || Hub.state != Hub.State.ONLINE ||
+                touchPc?.isConnected != true || !Hub.can("audio")) {
+                cancelTouch()
+                return true
+            }
+            val handled = super.dispatchTouchEvent(event)
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL)
+                touchPc = null
+            return handled
+        }
+
+        fun cancelTouch() {
+            if (touchPc == null) return
+            touchPc = null
+            val now = android.os.SystemClock.uptimeMillis()
+            val cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0f, 0f, 0)
+            try { super.dispatchTouchEvent(cancel) } finally { cancel.recycle() }
+            isPressed = false
+        }
+    }
+
+    private fun cancelPanel() {
+        seek.cancelTouch()
+        seekTracking = false
+        panel.cancelPendingInputEvents()
+        panel.isPressed = false
+    }
+
+    private fun controlPc(permission: String): PcConnection? {
+        val pc = Hub.conn
+        return when {
+            Hub.state != Hub.State.ONLINE || pc?.isConnected != true -> { Hub.toast("Нет связи с ПК"); null }
+            !Hub.can(permission) -> {
+                Hub.toast(if (permission == "audio") "Разрешите управление звуком на ПК" else "Разрешите ввод на ПК")
+                null
+            }
+            else -> pc
+        }
+    }
+
     internal fun cancelPointer() {
+        cancelPanel()
         // Если компьютер сменился во время удержания, отпускание адресовано прежнему.
         pad.cancelGesture()
         gesturePc = null
@@ -160,15 +212,15 @@ class RemotePage(act: MainActivity) : Page(act) {
 
     private fun key(k: String, vararg mods: String) {
         val m = JSONArray(); mods.forEach { m.put(it) }
-        Hub.send(JSONObject().put("t", "key").put("k", k).put("m", m))
+        controlPc("keyboard")?.sendJson(JSONObject().put("t", "key").put("k", k).put("m", m))
     }
 
     private fun media(cmd: String, v: Int = 0) {
-        Hub.send(JSONObject().put("t", "media").put("cmd", cmd).put("v", v))
+        controlPc("audio")?.sendJson(JSONObject().put("t", "media").put("cmd", cmd).put("v", v))
     }
 
     private fun setMode(i: Int) {
-        if (mode != i) scroller.scrollTo(0, 0)
+        if (mode != i) { cancelPanel(); scroller.scrollTo(0, 0) }
         mode = i
         seg.select(i)
         for (c in 0 until seg.view.childCount) seg.view.getChildAt(c).isSelected = c == i
@@ -262,26 +314,49 @@ class RemotePage(act: MainActivity) : Page(act) {
             if (s.isEmpty() || recipientDialog?.isShowing == true) return
             val pc = Hub.conn
             val id = Hub.connectedId
-            when {
-                pc == null || id == null -> Hub.toast("Нет связи с ПК")
-                !Hub.can("keyboard") -> Hub.toast("Разрешите ввод на ПК")
-                recipient != id -> {
-                    val name = Hub.pcName.ifBlank { "подключённый компьютер" }
-                    recipientDialog = android.app.AlertDialog.Builder(act)
-                        .setTitle("Проверьте получателя")
-                        .setMessage("Отправить набранный текст на «$name»?")
-                        .setNegativeButton("Отмена", null)
-                        .setPositiveButton("Отправить") { _, _ ->
-                            if (Hub.connectedId != id || Hub.conn !== pc || !Hub.can("keyboard") || s != et.text.toString()) {
-                                Hub.toast("Текст не отправлен")
-                            } else {
-                                pc.sendText(s)
-                                et.setText("")
-                            }
-                        }.setOnDismissListener { recipientDialog = null }.show()
-                }
-                else -> { pc.sendText(s); et.setText("") }
+            fun queue(target: PcConnection) {
+                if (target.sendText(s)) et.setText("")
+                else Hub.toast("Текст не отправлен. Проверьте подключение и повторите.")
             }
+            if (pc == null || id == null || Hub.state != Hub.State.ONLINE) {
+                Hub.toast("Нет связи с ПК")
+                return
+            }
+            val large = s.length > Proto.MAX_TYPED_UNITS
+            if (!large && !Hub.can("keyboard")) { Hub.toast("Разрешите ввод на ПК"); return }
+            if (!large && recipient == id) { queue(pc); return }
+
+            val name = Hub.pcName.ifBlank { "подключённый компьютер" }
+            val action = if (large) "clipboard" else "keyboard"
+            val blocked = when {
+                !large -> null
+                s.length > Proto.MAX_FRAME - 16 || s.toByteArray().size > Proto.MAX_FRAME - 16 ->
+                    "Этот текст не поместится и в буфер. Передайте его файлом."
+                !Hub.can(action) -> "На ПК разрешите доступ к буферу обмена для этого устройства."
+                else -> null
+            }
+            val message = if (large) buildString {
+                append("Клавиатура вводит до 4096 символов за раз. ")
+                if (blocked != null) append(blocked) else {
+                    if (recipient != id) append("Компьютер сменился. ")
+                    append("Заменить содержимое буфера на ПК «$name»?\n\nТекст останется здесь. Для вставки на ПК нажмите Ctrl+V.")
+                }
+            } else "Отправить набранный текст на «$name»?"
+            val prompt=android.app.AlertDialog.Builder(act)
+                .setTitle(if (large) "Длинный текст" else "Проверьте получателя")
+                .setMessage(message)
+                .setNegativeButton(if (blocked == null) "Отмена" else "Закрыть", null)
+            recipientPermission = if (blocked == null) action else null
+            if (blocked == null) prompt.setPositiveButton(if (large) "В буфер ПК" else "Отправить") { dialog, _ ->
+                if (dialog !== recipientDialog || recipientDialog?.isShowing != true || Hub.connectedId != id || Hub.conn !== pc ||
+                    Hub.state != Hub.State.ONLINE || !Hub.can(action) || s != et.text.toString()) {
+                    Hub.toast("Текст не отправлен")
+                } else if (large) Hub.sendClipboardManually(s) else queue(pc)
+            }
+            act.clearFeedback()
+            recipientDialog=prompt.setOnDismissListener { closed ->
+                if (recipientDialog === closed) { recipientDialog = null; recipientPermission = null }
+            }.show()
         }
         et.setOnEditorActionListener { _, id, _ -> if (id == EditorInfo.IME_ACTION_SEND) { sendText(); true } else false }
         line.addView(et, lp(0, weight = 1f, r = 6, ctx = act))
@@ -315,7 +390,7 @@ class RemotePage(act: MainActivity) : Page(act) {
         val vol = hbox(act)
         muteBtn = iconBtn(act, R.drawable.ic_volume, 48) { media("mute") }.apply { contentDescription = "Переключить звук ПК" }
         vol.addView(muteBtn, lp(-2, -2, r = 6, ctx = act))
-        seek = SeekBar(act).apply {
+        seek = VolumeSlider(act).apply {
             max = 100
             contentDescription = "Громкость ПК"
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -355,7 +430,7 @@ class RemotePage(act: MainActivity) : Page(act) {
         val st = Hub.status.takeIf { Hub.state == Hub.State.ONLINE }
         val volume = st?.takeIf { it.has("volume") && !it.isNull("volume") && Hub.can("audio") }?.optInt("volume",0)?.coerceIn(0,100)
         val available = volume != null
-        if (!available) seekTracking = false
+        if (!available) { seek.cancelTouch(); seekTracking = false }
         seek.isEnabled = available
         muteBtn.isEnabled = available
         muteBtn.alpha = if (available) 1f else 0.45f
@@ -384,13 +459,22 @@ class RemotePage(act: MainActivity) : Page(act) {
         pad.sensitivity = Prefs.pointerSensitivity
         pad.invalidate() // Обновить подсказку сразу после закрытия настроек.
     }
-    override fun onShow() { buttonPc = Hub.conn; refreshTouchpad(); applyStatus() }
+    private fun syncRecipient() {
+        val online = Hub.state == Hub.State.ONLINE
+        val keyboard = online && Hub.can("keyboard")
+        val audio = online && Hub.can("audio")
+        if (!online || buttonPc !== Hub.conn || (gesturePc != null && gesturePc !== Hub.conn) ||
+            keyboard != keyboardAllowed) cancelPointer()
+        else if (audio != audioAllowed) cancelPanel()
+        if (!online || buttonPc !== Hub.conn || recipientPermission?.let { !Hub.can(it) } == true)
+            recipientDialog?.dismiss()
+        buttonPc = Hub.conn
+        keyboardAllowed = keyboard
+        audioAllowed = audio
+    }
+    override fun onShow() { syncRecipient(); refreshTouchpad(); applyStatus() }
     override fun onHub(ev: String, data: Any?) {
-        if (ev == "state" || ev == "config") {
-            if (Hub.state != Hub.State.ONLINE || buttonPc !== Hub.conn ||
-                (gesturePc != null && gesturePc !== Hub.conn) || !Hub.can("keyboard")) cancelPointer()
-            buttonPc = Hub.conn
-        }
+        if (ev == "state" || ev == "config") syncRecipient()
         if (ev == "status" || ev == "state" || ev == "config") applyStatus()
         if (ev == "state") pad.invalidate()
     }

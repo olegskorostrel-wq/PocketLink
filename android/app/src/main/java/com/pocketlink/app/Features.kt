@@ -2,8 +2,6 @@ package com.pocketlink.app
 
 import android.Manifest
 import android.content.BroadcastReceiver
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -16,6 +14,19 @@ import org.json.JSONObject
 /** Функции телефона, доступные ПК: сборка и раздача по сообщениям протокола. */
 object Features {
     private var started = false
+    @Volatile private var grants = emptyMap<String, Grant>()
+
+    /** A worker can only send to the PC and sharing interval that started it. */
+    class Grant internal constructor(val part:String, val connection:PcConnection, val fingerprint:String) {
+        fun active() = grants[part] === this && Hub.conn === connection && Hub.state == Hub.State.ONLINE
+        fun send(o:JSONObject) { if (active()) connection.sendJson(o) }
+        fun send(t:String, vararg fields:Pair<String,Any?>) {
+            val obj=JSONObject().put("t",t)
+            for ((k,v) in fields) obj.put(k,v)
+            send(obj)
+        }
+    }
+    fun grant(part:String) = grants[part]?.takeIf { it.active() }
     private var lastBattery = ""
 
     private val ctx get() = Hub.app
@@ -40,7 +51,19 @@ object Features {
     fun hasVideos() = if (Build.VERSION.SDK_INT >= 33) granted(Manifest.permission.READ_MEDIA_VIDEO) || Build.VERSION.SDK_INT >= 34 && granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) else granted(Manifest.permission.READ_EXTERNAL_STORAGE)
 
     fun permsJson() = JSONObject()
-        .put("notif", Modules.enabled(ctx,"notifications")&&hasNotifAccess()).put("sms", Modules.enabled(ctx,"communications")&&hasSms()).put("calls", Modules.enabled(ctx,"communications")&&hasCalls()).put("photos", Modules.enabled(ctx,"gallery")&&(hasPhotos() || hasVideos()))
+        .put("notif", Modules.enabled(ctx,"notifications") && hasNotifAccess())
+        .put("sms", Modules.enabled(ctx,"communications") && hasSms())
+        .put("smsSend", Modules.enabled(ctx,"communications") && granted(Manifest.permission.SEND_SMS))
+        .put("calls", Modules.enabled(ctx,"communications") && hasCalls())
+        .put("callDial", Modules.enabled(ctx,"communications") && granted(Manifest.permission.CALL_PHONE))
+        .put("callAnswer", Modules.enabled(ctx,"communications") && granted(Manifest.permission.ANSWER_PHONE_CALLS))
+        .put("photos", Modules.enabled(ctx,"gallery") && (hasPhotos() || hasVideos()))
+
+    fun sharingJson() = JSONObject()
+        .put("notif", Modules.enabled(ctx,"notifications") && Prefs.shareNotifs)
+        .put("sms", Modules.enabled(ctx,"communications") && Prefs.shareSms)
+        .put("calls", Modules.enabled(ctx,"communications") && Prefs.shareCalls)
+        .put("photos", Modules.enabled(ctx,"gallery") && Prefs.sharePhotos)
 
     // ---------- батарея ----------
 
@@ -71,57 +94,82 @@ object Features {
         started = true
         lastBattery = ""
         try { register(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) } catch (_: Exception) { }
-        if(Modules.enabled(ctx,"notifications")) NotifMirror.syncAll()
         refresh()
     }
 
-    fun refresh(){
-        if(!started)return
-        SmsBridge.stop();CallBridge.stop()
-        if(Modules.enabled(ctx,"communications")&&Hub.remoteModuleEnabled("communications")){
-            if(Prefs.shareSms&&hasSms())SmsBridge.start()
-            if(Prefs.shareCalls&&hasCalls())CallBridge.start()
+    fun sharingChanged() {
+        if (started && Hub.state == Hub.State.ONLINE) Hub.sendCapabilities()
+        refresh()
+    }
+
+    fun refresh() {
+        if (!started) return
+        val link = Hub.conn ?: return
+        val fingerprint = Hub.connectedId ?: return
+        val sharing = sharingJson()
+        val perms = permsJson()
+        val previous = grants
+        val next = mutableMapOf<String,Grant>()
+        fun include(part:String, module:String) {
+            if (!sharing.optBoolean(part) || !perms.optBoolean(part) || !Hub.remoteModuleEnabled(module)) return
+            next[part] = previous[part]?.takeIf { it.connection === link } ?: Grant(part,link,fingerprint)
         }
+        include("notif","notifications")
+        include("sms","communications")
+        include("calls","communications")
+        include("photos","gallery")
+        grants = next
+        if ("sms" in next) SmsBridge.start() else SmsBridge.stop()
+        if ("calls" in next) CallBridge.start() else CallBridge.stop()
         PlNotificationListener.refresh(ctx)
+        if (next["notif"] != null && previous["notif"] !== next["notif"]) NotifMirror.syncAll()
     }
 
     fun stop() {
         if (!started) return
         started = false
+        grants = emptyMap()
         try { ctx.unregisterReceiver(batteryReceiver) } catch (_: Exception) { }
         SmsBridge.stop()
         CallBridge.stop()
         FindPhone.stop()
-        if(!Automation.needsNotifications())PlNotificationListener.instance?.requestUnbind()
+        PlNotificationListener.refresh(ctx)
     }
 
-    /** Возвращает true, если сообщение обработано как функция телефона. Тяжёлое делается вне сетевого потока. */
+    /** Dispatch in receive order after the hello/config handlers. Slow work runs off the main thread. */
     fun handle(m: JSONObject): Boolean {
         val t = m.optString("t")
-        when {
-            t.startsWith("notif.") -> Hub.work.execute { NotifMirror.handle(t, m) }
-            t == "sms.threads.get" || t == "sms.thread.get" || t == "sms.send" ->
-                Hub.work.execute { if (Modules.enabled(ctx,"communications") && Hub.remoteModuleEnabled("communications") && Prefs.shareSms) SmsBridge.handle(t, m) else Hub.send("sms.threads", "threads" to org.json.JSONArray()) }
-            t == "call.answer" || t == "call.hangup" || t == "call.dial" ->
-                Hub.work.execute { if (Modules.enabled(ctx,"communications") && Hub.remoteModuleEnabled("communications") && Prefs.shareCalls) CallBridge.handle(t, m) }
-            t == "photos.get" || t == "photo.fetch" ->
-                Hub.work.execute { if (Modules.enabled(ctx,"gallery") && Hub.remoteModuleEnabled("gallery") && Prefs.sharePhotos) PhotoBridge.handle(t, m) else Hub.send("photos.list", "items" to org.json.JSONArray(), "more" to false) }
-            t == "find.start" -> FindPhone.start()
-            t == "find.stop" -> FindPhone.stop()
-            t == "share.text" -> shareText(m.optString("text"))
+        val part = when {
+            t.startsWith("notif.") -> "notif"
+            t == "sms.threads.get" || t == "sms.thread.get" || t == "sms.send" -> "sms"
+            t == "call.answer" || t == "call.hangup" || t == "call.dial" -> "calls"
+            t == "photos.get" || t == "photo.fetch" -> "photos"
+            t == "find.start" -> { FindPhone.start(); return true }
+            t == "find.stop" -> { FindPhone.stop(); return true }
+            t == "share.text" -> { shareText(m.optString("text")); return true }
             else -> return false
+        }
+        val access = grant(part)
+        if (access == null) {
+            // Older Windows clients still expect an explicit answer.
+            if (t == "photos.get") Hub.send("photos.list","items" to org.json.JSONArray(),"more" to false,"error" to "Нет доступа к галерее телефона")
+            if (t == "sms.threads.get") Hub.send("sms.threads","threads" to org.json.JSONArray(),"error" to "Нет доступа к SMS")
+            if (t == "sms.send") Hub.send("sms.sent","ok" to false,"requestId" to m.optString("requestId").take(80))
+            return true
+        }
+        Hub.work.execute {
+            if (!access.active()) return@execute
+            when (part) {
+                "notif" -> NotifMirror.handle(t,m,access)
+                "sms" -> SmsBridge.handle(t,m,access)
+                "calls" -> CallBridge.handle(t,m)
+                "photos" -> PhotoBridge.handle(t,m,access)
+            }
         }
         return true
     }
 
-    private fun shareText(text: String) {
-        if (text.isEmpty()) return
-        Hub.main.post {
-            try {
-                val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("PocketLink", text))
-            } catch (_: Exception) { }
-            Notifier.info(ctx, "С ПК (скопировано в буфер)", text)
-        }
+    private fun shareText(text:String) {
+        if(Hub.applyRemoteClip(text)) Notifier.info(ctx, "С ПК (скопировано в буфер)", text)
     }
 }

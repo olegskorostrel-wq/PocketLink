@@ -11,7 +11,7 @@ class BootReceiver : BroadcastReceiver() {
         Prefs.init(context)
         ScenarioSchedule.cancel(context)
         if(intent.action==Intent.ACTION_BOOT_COMPLETED||intent.action==Intent.ACTION_MY_PACKAGE_REPLACED){
-            if (Prefs.autoConnect && Prefs.lastPc()?.key != null) LinkService.start(context, restore = true)
+            if (Prefs.autoConnectPc() != null) LinkService.start(context, restore = true)
             AutomationService.restore(context)
         }else if(AutomationService.storedBackgroundEnabled(context)){
             Hub.init(context);Automation.refresh()

@@ -4,9 +4,8 @@ import android.view.View
 import android.view.Gravity
 import android.widget.ScrollView
 
-class HomePage(act: MainActivity, showClipboard: Boolean = false) : Page(act) {
+class HomePage(act: MainActivity) : Page(act) {
     private val body = vbox(act, 16)
-    private var clipboardPending = showClipboard
     private var visible = false
     override val root: View = ScrollView(act).apply { isFillViewport = true; addView(body) }
     override val hasSettings = true
@@ -15,10 +14,6 @@ class HomePage(act: MainActivity, showClipboard: Boolean = false) : Page(act) {
     override fun onShow() {
         visible = true
         render()
-        if (clipboardPending) {
-            clipboardPending = false
-            root.post { act.openUtility(FilesPage(act).apply { openClipboard() }) }
-        }
     }
 
     override fun onHide() { visible = false }
@@ -36,7 +31,9 @@ class HomePage(act: MainActivity, showClipboard: Boolean = false) : Page(act) {
         val subtitle = when (Hub.state) {
             Hub.State.ONLINE -> if (short) Hub.connectionLabel else Hub.connectionLabel + " · Сменить ПК"
             Hub.State.CONNECTING -> "Выбрать другой компьютер"
-            Hub.State.OFF -> Hub.lastError.ifBlank { "Пульт, файлы и буфер обмена" }
+            Hub.State.OFF -> Hub.lastError.ifBlank {
+                if (Prefs.handoffPending) "Управление перешло на другое устройство" else "Пульт, файлы и буфер обмена"
+            }
         }
         return hbox(act, if (short) 10 else 14).apply {
             background = ripple(roundBg(T.panel, 20, act, T.line, 1))

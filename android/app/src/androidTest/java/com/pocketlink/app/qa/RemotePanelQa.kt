@@ -225,6 +225,7 @@ object RemotePanelQa {
                     check(input.text.toString()=="Проверка")
                     input.setText("")
                     pc.javaClass.getDeclaredField("out").apply { isAccessible=true }.set(pc,wire)
+                pc.javaClass.getDeclaredField("isConnected").apply { isAccessible=true }.setBoolean(pc,true)
                     fingerprint.set(Hub,firstPc)
                     Hub.conn = pc
                     Hub.state = Hub.State.ONLINE

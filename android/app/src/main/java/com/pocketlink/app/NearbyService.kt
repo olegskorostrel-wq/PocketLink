@@ -19,16 +19,26 @@ class NearbyService: Service() {
     }
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int {
         if(intent?.action=="stop"){NearbyTransfer.stop();stopSelf();return START_NOT_STICKY}
-        if(discovery==null)discovery=NearbyDiscovery(this,{_,_->},{text->
-            if(NearbyTransfer.invitation!=null)NearbyTransfer.discoveryNotice(text)
-        })
         notifyState();return START_NOT_STICKY
     }
-    private var advertising=false
+    private fun stopAdvertising() {
+        val session = discovery
+        discovery = null
+        session?.stop()
+    }
     private var lastNotification=0L
     private fun notifyState(){
         val allowed=Build.VERSION.SDK_INT<31 || checkSelfPermission(android.Manifest.permission.BLUETOOTH_ADVERTISE)==android.content.pm.PackageManager.PERMISSION_GRANTED
-        if(NearbyTransfer.invitation!=null && allowed && !advertising){discovery?.advertise();advertising=true}
+        if (NearbyTransfer.invitation == null || !allowed) {
+            stopAdvertising()
+        } else if (discovery == null) {
+            lateinit var session: NearbyDiscovery
+            session = NearbyDiscovery(this, { _, _ -> }, { text ->
+                if (discovery === session && NearbyTransfer.invitation != null) NearbyTransfer.discoveryNotice(text)
+            })
+            discovery = session
+            session.advertise()
+        }
         val now=SystemClock.elapsedRealtime()
         if(now-lastNotification>=750){lastNotification=now;getSystemService(NotificationManager::class.java).notify(6301,notification())}
     }
@@ -40,6 +50,6 @@ class NearbyService: Service() {
             .addAction(Notification.Action.Builder(null,"Остановить",stop).build()).build()
     }
     override fun onTimeout(startId:Int,fgsType:Int){NearbyTransfer.stop("Android ограничил время фоновой передачи. Откройте сеанс заново");stopSelf()}
-    override fun onDestroy(){NearbyTransfer.unobserve(refresh);discovery?.stop();super.onDestroy()}
+    override fun onDestroy(){NearbyTransfer.unobserve(refresh);stopAdvertising();super.onDestroy()}
     override fun onBind(intent:Intent?)=null
 }

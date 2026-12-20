@@ -48,7 +48,145 @@ class QaRunner : Instrumentation() {
     }
     private fun shot(name: String) { waitForIdleSync();Thread.sleep(500);uiAutomation.takeScreenshot()?.let { bitmap -> File(folder,"$name.png").outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it) }; bitmap.recycle() } }
     private fun textViews(view: View): List<TextView> = (if(view is TextView) listOf(view) else emptyList()) + (if(view is ViewGroup) (0 until view.childCount).flatMap { textViews(view.getChildAt(it)) } else emptyList())
+    private fun accessChange(page: FilesPage, source: File) {
+        val cancelled = "Отменённая передача.dat"
+        val queued = "После разрешения.dat"
+        fun row(name: String) = Hub.transfers().singleOrNull { it.name == name }
+        fun enqueue(name: String) {
+            ui { check(Hub.sendUri(android.net.Uri.fromFile(source),name),"accept $name") }
+            waitFor("queue for disabled PC") { row(name)?.state == "queued" }
+            Thread.sleep(240)
+            waitForIdleSync()
+        }
+        request("qa.files.pause","qa.files.permissions")
+        waitFor("file permission revoked") { !Hub.can("files") && Hub.state==Hub.State.ONLINE }
+        enqueue(cancelled)
+        ui {
+            val labels = textViews(page.root).filter { it.isShown }
+            check(labels.any { it.text.contains("Файлы ПК") && it.text.contains("автоматически") },"permissions explained")
+            check(labels.none { it.text.toString()=="Продолжить передачу" },"no unusable retry")
+            check(labels.single { it.text.toString()=="Отменить" }.performClick(),"cancel before dispatch")
+        }
+        waitFor("cancelled copy") { row(cancelled)?.state=="cancelled" }
+        enqueue(queued)
+        shot("access-wait")
+        request("qa.files.grant","qa.files.permissions")
+        waitFor("resumed after granting access") { row(queued)?.state=="done" }
+        check(row(cancelled)?.state=="cancelled" && Hub.can("files"),"cancel retained after permission grant")
+        Thread.sleep(240)
+        ui { check(textViews(page.root).none{it.text.toString()=="нет доступа"},"stale permission warning") }
+        shot("access-resumed")
+        report+="PASS denied access kept the queue, cancel worked, restored access resumed only the remaining file"
+    }
+
+    // Only the disposable file-test package can drive this flow.
+    private fun storageFailure() {
+        val ctx=targetContext
+        check(ctx.packageName=="com.pocketlink.app.qa1220.filetest" && android.os.Build.MODEL.contains("sdk",true),"isolated emulator required")
+        val fixture=File(ctx.getExternalFilesDir(null),"local-pc.json")
+        val source=File(ctx.cacheDir,"qa-storage.dat")
+        folder=File(ctx.getExternalFilesDir(null),"qa").apply { mkdirs() }
+        val observer=object:Hub.Observer {
+            override fun onHub(ev:String,data:Any?) { if(ev=="json" && data is JSONObject) messages.offer(data) }
+        }
+        try {
+            val cfg=JSONObject(fixture.readText())
+            fixture.delete()
+            val access=cfg.getInt("stage")==9
+            check(access || cfg.getInt("stage") in 4..5,"storage fixture")
+            val old=cfg.getInt("stage")==5
+            val filename="Семейный архив — путешествие по Карелии, август 2026.dat"
+            source.writeBytes(ByteArray(128*1024+29){(13+17*it).toByte()})
+            ui {
+                Hub.init(ctx)
+                Prefs.autoConnect=false
+                Prefs.clipAuto=false
+                Prefs.themeMode=if(options.getString("fileTheme")=="dark") "dark" else "light"
+                SetupState.apply(ctx,emptySet())
+                SetupState.finish(ctx)
+                ctx.getSharedPreferences("updates",0).edit().putLong("checked",System.currentTimeMillis()).apply()
+            }
+            act=startActivitySync(Intent(ctx,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+            ui { Hub.observe(observer); Hub.connect("127.0.0.1",cfg.getString("code")) }
+            waitFor("local TLS session",20){Hub.connectedId==cfg.getString("fingerprint") && Hub.can("files")}
+            lateinit var page:FilesPage
+            ui {
+                page=FilesPage(act).apply { openTransfers() }
+                act.openUtility(page)
+                if(!access) check(Hub.sendUri(android.net.Uri.fromFile(source),filename),"accept prepared upload")
+            }
+            if (access) {
+                accessChange(page,source)
+            } else {
+                fun failed()=Hub.transfers().singleOrNull { it.state=="failed" && it.name==filename }
+                waitFor("rejected upload"){failed()!=null}
+                val first=failed()!!
+                Thread.sleep(360)
+                waitForIdleSync()
+                if(old) {
+                    ui { check(textViews(page.root).any{it.text.toString()=="нет связи"},"old disconnected label") }
+                    shot("old-full")
+                    waitFor("unwanted automatic retry",6){failed()?.let { it!==first }==true}
+                    report+="PASS reproduced misleading offline message and automatic retry on the previous client"
+                    ui { Hub.cancelUpload(first.id) }
+                } else {
+                    check(first.detail.contains("Освободите место на ПК"),"missing local explanation")
+                    ui { check(textViews(page.root).any{it.text.toString()==first.detail},"visible explanation") }
+                    shot("storage-full")
+                    Thread.sleep(1850)
+                    check(failed()===first && Hub.state==Hub.State.ONLINE,"no unsolicited retry")
+                    report+="PASS storage rejected with a clear reason and a live connection"
+                    check(request("qa.files.free","qa.files.available").optString("t")=="qa.files.available","simulated space available")
+                    lateinit var retry:TextView
+                    ui {
+                        retry=textViews(page.root).first { it.text.toString()=="Продолжить передачу" && it.isShown }
+                        val initial = android.graphics.Rect()
+                        val visible = retry.getGlobalVisibleRect(initial) && initial.height() >= retry.height - 1
+                        if (visible) report+="PASS retry fully visible before scrolling"
+                        else retry.requestRectangleOnScreen(android.graphics.Rect(0,0,retry.width,retry.height),true)
+                    }
+                    waitForIdleSync()
+                    shot("storage-action")
+                    ui {
+                        val bounds=android.graphics.Rect()
+                        check(retry.getGlobalVisibleRect(bounds) && bounds.height()>=retry.height-1,"retry outside viewport")
+                        check(retry.layout?.getEllipsisCount(0)==0,"truncated retry label")
+                        check(retry.performClick(),"manual resume control")
+                    }
+                    waitFor("verified upload after retry"){Hub.transfers().any{it.id==first.id&&it.state=="done"}}
+                    Thread.sleep(350)
+                    waitForIdleSync()
+                    ui {
+                        check(textViews(page.root).none{it.text.toString()==first.detail},"stale reason")
+                        check(textViews(page.root).any{it.text.toString()=="готово"},"missing completed label")
+                    }
+                    shot("storage-retry")
+                    report+="PASS button restored the same queued transfer and cleared the error"
+                }
+            }
+        } catch(e: Throwable) {
+            report+="FAIL "+e.javaClass.simpleName+" at "+e.stackTrace.firstOrNull{ it.fileName=="QaRunner.kt" }?.lineNumber+
+                if(e is AssertionError)" "+e.message else ""
+            if(::act.isInitialized)runCatching{shot("storage-failure")}
+        } finally {
+            ui { Hub.unobserve(observer); Hub.disconnect(); if(::act.isInitialized)act.finish() }
+            waitForIdleSync()
+            source.delete()
+        }
+        finish(if(report.any{it.startsWith("FAIL")})Activity.RESULT_CANCELED else Activity.RESULT_OK,
+            Bundle().apply{putString("stream",report.joinToString("\n"))})
+    }
+
     override fun onStart() {
+        if(options.getString("nearbyPeers") in listOf("receiver","sender")){NearbyPeersQa(this,options).run();return}
+        if(options.getString("nearbyQueue")=="true"){NearbyQueueQa.run(this,options);return}
+        if(options.getString("controlsTransport")=="true"){ControlsTransportQa.run(this);return}
+        if(options.getString("controls")=="true"){ControlsQa(this).run(options);return}
+        if(options.getString("fileSwitch")=="true"){FileSwitchQa(this).run(options);return}
+        if(options.getString("fileStorage")=="true"){storageFailure();return}
+        if(options.getString("fileRestart")=="true"){FileRestartQa.run(this);return}
+        if(options.getString("tablet")=="true"){TabletQa.run(this,options);return}
+        if(options.getString("moduleBehavior")=="true"){ModuleBehaviorQa.run(this,options);return}
         if(options.getString("pointer")=="true"){PointerQa.run(this);return}
         if(options.getString("dashboard")=="true"){DashboardQa.run(this);return}
         if(options.getString("remotePanel")=="true"){RemotePanelQa.run(this);return}
@@ -124,6 +262,7 @@ class QaRunner : Instrumentation() {
         if(options.getString("powerTimer")=="true"){PowerTimerQa.run(this,options);return}
         if(options.getString("scenarioTransfer")=="true"){ScenarioTransferQa.run(this,options);return}
         if(options.getString("wakeHelper")=="true"){WakeHelperQa.run(this,options);return}
+        if(options.getString("youtubeRemote")=="true"||options.getString("youtubeLive")=="true"){YouTubeRemoteQa.run(this,options);return}
         if(options.getString("youtubeQueue")=="true"){YouTubeQueueQa.run(this,options);return}
         if(options.getString("updateNotice")=="true"){UpdateNoticeQa.run(this,options);return}
         if(options.getString("mirrorHelp")=="true"){MirrorHelpQa.run(this,options);return}
@@ -315,11 +454,9 @@ class QaRunner : Instrumentation() {
                     act.queuePickedFiles(listOf(source),wrongPc)
                     check(!Hub.sendUri(source,"qa-wrong-pc.txt",wrongPc),"Stale folder entry not rejected")
                     check(Hub.transfers().size==before,"Wrong device queued")
-                    val field=MainActivity::class.java.getDeclaredField("pendingTexts").apply{isAccessible=true}
-                    @Suppress("UNCHECKED_CAST") val texts=field.get(act) as MutableList<String>
-                    texts.add("QA discard")
-                    MainActivity::class.java.getDeclaredField("pendingTextPc").apply{isAccessible=true}.set(act,wrongPc)
-                    MainActivity::class.java.getDeclaredMethod("flushShares").apply{isAccessible=true}.invoke(act)
+                    val texts=androidx.lifecycle.ViewModelProvider(act)[PendingSharedText::class.java].queue
+                    texts.add(PendingSharedText.Entry(wrongPc,"QA discard",null))
+                    act.flushShares()
                     check(texts.isEmpty(),"Pending text not cleared")
                 }
             }

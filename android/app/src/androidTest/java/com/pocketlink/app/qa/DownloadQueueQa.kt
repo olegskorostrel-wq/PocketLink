@@ -38,7 +38,7 @@ object DownloadQueueQa {
             val slow=CountDownLatch(1)
             val release=CountDownLatch(1)
             val aborted=CountDownLatch(1)
-            fun receiver()=ResumableDownload(ctx,fingerprint,{replies[it.getString("id")]=it},
+            fun receiver(owner:String=fingerprint)=ResumableDownload(ctx,owner,{replies[it.getString("id")]=it},
                 {states[it.id.drop(1)]=it.state}) { _,name ->
                 if(name=="storage-error")throw java.io.IOException("No storage")
                 val bytes=ByteArrayOutputStream()
@@ -125,6 +125,96 @@ object DownloadQueueQa {
                 await("cancel"){states[a]=="cancelled"&&states[b]=="done"}
                 check(!saved.containsKey("slow"))
                 pass("blocked storage does not block receive or cancel")
+            }
+            val failure = Transfer("u"+id(),false,"архив.dat",42L).apply{state="failed"}
+            check((1..4).map { failure.nextUploadRetry(it) }==listOf(1500L,3000L,6000L,null))
+            check(failure.detail.isNotEmpty())
+            failure.detail="На ПК не хватает места."
+            check(failure.nextUploadRetry(1)==null)
+            pass("transient retry limit and explicit storage failure pause")
+
+            val tiny=id()
+            val reasons=ConcurrentHashMap<String,String>()
+            ResumableDownload(ctx,id()+id(),{replies[it.getString("id")]=it},
+                {reasons[it.id.drop(1)]=it.detail}, availableBytes={payload.size-1L}).use { r ->
+                begin(r,tiny)
+                await("no free space"){replies[tiny]?.optString("t")=="download.cancel"}
+                check(reasons[tiny]?.contains("не хватает места")==true)
+            }
+            pass("Android refuses a download without room before requesting any bytes")
+            if(android.os.Environment.isExternalStorageEmulated()) {
+                val review=id()
+                ResumableDownload(ctx,id()+id(),{replies[it.getString("id")]=it},{},
+                    availableBytes={payload.size*2L-1}).use { r ->
+                    begin(r,review)
+                    await("no publication space"){replies[review]?.optString("t")=="download.cancel"}
+                }
+                pass("reserve space for one additional MediaStore copy")
+            }
+            val sweep=File(ctx.filesDir,"downloads/"+id()+id()).apply { mkdirs() }
+            val protected=id()
+            val half=id()
+            val orphan=id()
+            val oldTime=System.currentTimeMillis()-8L*24*60*60*1000
+            val samples=listOf("$protected.part","$half.part","$half.json","$orphan.part","$orphan.json","$orphan.ack.tmp","notes.txt")
+                .map { name -> File(sweep,name).apply { writeText("test");if(name!="$half.json")check(setLastModified(oldTime)) } }
+            try {
+                DownloadReceipts(sweep).pruneAbandoned(setOf(protected))
+                check(samples.filter{it.exists()}.map{it.name}==listOf("$protected.part","$half.part","$half.json","notes.txt"))
+            } finally { samples.forEach{it.delete()}; sweep.delete() }
+            pass("pruning keeps offered, recently resumed and unrelated files")
+            // Run "save" and "restore" as separate instrumentation invocations so that no
+            // object, executor or static map from the first process can satisfy the second.
+            val fixtureId = options.getString("durableId")
+            if (fixtureId != null) {
+                check(fixtureId.matches(Regex("[0-9a-f]{32}")))
+                val pc = hash(("qa-pc-a" + fixtureId).toByteArray())
+                val otherPc = hash(("qa-pc-b" + fixtureId).toByteArray())
+                val delivered = "a".repeat(32)
+                val stopped = "b".repeat(32)
+                val partial = "c".repeat(32)
+                val outbox = UploadOutbox(ctx,"qa-outbox-$fixtureId")
+                when (options.getString("durableStage")) {
+                    "save" -> {
+                        receiver(pc).use { r ->
+                            begin(r,delivered); offset(delivered)
+                            r.chunk(delivered.toByteArray()+payload); finish(r,delivered)
+                            await("published") { replies[delivered]?.optString("t")=="download.complete" }
+                            begin(r,stopped); offset(stopped); r.cancel(stopped)
+                            await("cancel recorded") { File(ctx.filesDir,"downloads/$pc/$stopped.ack").exists() }
+                            begin(r,partial); offset(partial); r.chunk(partial.toByteArray()+payload.copyOf(5))
+                        }
+                        outbox.enqueue("Первый.txt", pc) { payload.inputStream() }
+                        outbox.enqueue("Второй.txt", otherPc) { byteArrayOf(1,2).inputStream() }
+                        pass("saved receipt, cancellation, partial download and uploads for two separate PCs")
+                    }
+                    "restore" -> {
+                        receiver(pc).use { r ->
+                            begin(r,delivered); begin(r,stopped)
+                            await("receipt replay") { replies[delivered]?.optString("t")=="download.complete" &&
+                                replies[stopped]?.optString("t")=="download.cancel" }
+                            check(saved[delivered]==null && saved[stopped]==null)
+                            pass("after process restart neither a published file nor a cancellation is replayed")
+                            begin(r,partial); check(offset(partial)==5L)
+                            r.chunk(partial.toByteArray()+payload.copyOfRange(5,payload.size)); finish(r,partial)
+                            await("resumed file") { saved[partial]?.contentEquals(payload)==true }
+                            pass("after process restart download resumes at byte 5 and matches SHA-256")
+                        }
+                        receiver(otherPc).use { r ->
+                            begin(r,delivered)
+                            check(offset(delivered)==0L)
+                            r.cancel(delivered)
+                        }
+                        pass("receipt cannot suppress a different PC using the same transfer ID")
+                        val uploads = outbox.load()
+                        check(uploads.size==2 && uploads.single{it.fingerprint==pc}.file.readBytes().contentEquals(payload))
+                        check(uploads.single{it.fingerprint==otherPc}.name=="Второй.txt")
+                        uploads.forEach { outbox.remove(it.id) }
+                        check(outbox.load().isEmpty())
+                        pass("two queued shares retain their PC, content and Russian names through restart")
+                    }
+                    else -> error("unknown durable stage")
+                }
             }
             val fixture=options.getString("loopbackFixture")
             if(fixture!=null){

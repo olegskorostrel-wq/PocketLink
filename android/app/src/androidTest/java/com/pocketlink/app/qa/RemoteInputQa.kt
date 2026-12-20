@@ -63,6 +63,7 @@ object RemoteInputQa {
                 ui{
                     check(Hub.conn==null)
                     pc.javaClass.getDeclaredField("out").apply{isAccessible=true}.set(pc,wire)
+                pc.javaClass.getDeclaredField("isConnected").apply{isAccessible=true}.setBoolean(pc,true)
                     pc.javaClass.getDeclaredField("viaRelay").apply{isAccessible=true}.setBoolean(pc,true)
                     Hub.conn=pc; Hub.state=Hub.State.ONLINE
                     act.onHub("state",null)
@@ -116,7 +117,13 @@ object RemoteInputQa {
                     check(input.setComposingText("Привет🌍",1))
                     check(input.deleteSurroundingText(2,0))
                     assertThat(keyboard.text.toString()=="Привет","UTF-16 deletion preserves the preceding letter")
-                    check(input.commitText("Привет",1)){"commit failed"}
+                    assertThat(!input.commitText("т".repeat(4097),1) && keyboard.text.toString()=="Привет","oversize paste keeps active composition")
+                val online=pc.javaClass.getDeclaredField("isConnected").apply{isAccessible=true}
+                online.setBoolean(pc,false)
+                try {
+                    assertThat(!input.performEditorAction(EditorInfo.IME_ACTION_DONE) && keyboard.text.toString()=="Привет","failed commit preserves composition and blocks Enter")
+                } finally { online.setBoolean(pc,true) }
+                check(input.commitText("Привет",1)){"commit failed"}
                     check(input.deleteSurroundingText(1,0)){"delete failed"}
                     input.performEditorAction(EditorInfo.IME_ACTION_DONE)
                     page.hideKeyboard()
@@ -138,7 +145,8 @@ object RemoteInputQa {
                 val levels=listOf(0,1,80,327,328,16384,32768).map{PhoneMicrophoneService.meter(it)}
                 assertThat(levels.first()==0 && levels[1]>0 && levels.last()==100 &&
                     levels.zipWithNext().all { (a,b) -> a<=b },"quiet microphone input distinct from silence")
-                lateinit var folder:FilesPage
+                Thread.sleep(4200) // Both deliberately rejected commits have displayed their messages.
+            lateinit var folder:FilesPage
                 lateinit var search:android.widget.EditText
                 fun openFolder(path:String):String {
                     FilesPage::class.java.getDeclaredMethod("list",String::class.java).apply{isAccessible=true}.invoke(folder,path)

@@ -4,82 +4,86 @@ import android.app.AlertDialog
 import android.view.View
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import org.json.JSONObject
 
 /** Вкладка «ПК»: команды, программы, процессы, питание, включение по сети. */
 class ToolsPage(act: MainActivity) : Page(act) {
     fun openSection(index: Int) { setMode(index.coerceIn(0, 3)) }
     val moduleId:String? get()=if(mode in 1..2)"apps"else null
-    private fun availableSections()=(0..3).filter{it !in 1..2||Modules.enabled(act,"apps")&&(Hub.state!=Hub.State.ONLINE||Hub.remoteModuleEnabled("apps"))}
+    private fun availableSections()=(0..3).filter{it !in 1..2||Modules.available(act,"apps")}
     private var sections=availableSections()
     private fun segments()=Segmented(act, sections.map{listOf("Команды","Программы","Процессы","Питание")[it]}) { setMode(sections[it]) }
     private var seg = segments()
     private val body = android.widget.FrameLayout(act)
     private val views = List(4) { vbox(act) }
     private var mode = 0
-    private var apps: List<JSONObject> = emptyList()
-    private var procs: List<JSONObject> = emptyList()
-    private var appsSearch = ""
-    private var appsLoaded = false
+    private var shown = false
+    private val programs by lazy { ProgramPanel(act, views[1], false) { shown && mode == 1 } }
+    private val processes by lazy { ProgramPanel(act, views[2], true) { shown && mode == 2 } }
+    private fun panel(section: Int) = if (section == 1) programs else processes
     private var commandProfile = "Все"
 
     private val shortcuts = ShortcutPanel(act) { renderCommands() }
+    private val commandExtras = vbox(act)
 
     override val root: View = vbox(act).also { r ->
         r.addView(seg.view, lp(l = 12, t = 4, r = 12, b = 6, ctx = act))
         for (v in views) body.addView(ScrollView(act).apply { isFillViewport = true; addView(v) })
         r.addView(body, lp(h = 0, weight = 1f, l = 12, r = 12, ctx = act))
+        ViewCompat.setOnApplyWindowInsetsListener(r) { _, insets ->
+            val ime = insets.isVisible(WindowInsetsCompat.Type.ime())
+            val typing = ime && (mode == 0 && shortcuts.editing() || mode in 1..2 && panel(mode).editing())
+            shortcuts.keyboardVisible(typing && mode == 0)
+            commandExtras.visibility = if (typing && mode == 0) View.GONE else View.VISIBLE
+            seg.view.visibility = if (typing) View.GONE else View.VISIBLE
+            insets
+        }
         setMode(0)
     }
 
     private fun setMode(i: Int) {
         if(i in 1..2&&!Modules.allow(act,"apps"))return
+        if (mode != i && mode in 1..2) panel(mode).hideKeyboard()
+        if (mode != i && mode == 0) { shortcuts.hideKeyboard(); commandExtras.visibility = View.VISIBLE }
+        seg.view.visibility = View.VISIBLE
         mode = i
         seg.select(sections.indexOf(i).coerceAtLeast(0))
         for (c in 0 until body.childCount) body.getChildAt(c).visibility = if (c == i) View.VISIBLE else View.GONE
-        render()
+        if (shown) render()
     }
 
     private fun render() {
         when (mode) {
             0 -> renderCommands()
-            1 -> { if (!appsLoaded) Hub.send(JSONObject().put("t", "apps.get")); renderApps() }
-            2 -> { Hub.send(JSONObject().put("t", "proc.get")); renderProcs() }
+            1, 2 -> panel(mode).show()
             3 -> renderPower()
         }
     }
 
-    private fun offline(v: android.widget.LinearLayout, need: String?): Boolean {
-        v.removeAllViews()
-        if (Hub.state != Hub.State.ONLINE) {
-            v.addView(emptyState(act, "Нет связи с ПК", "Подключись, чтобы запускать программы, смотреть процессы и управлять питанием.", "Подключить ПК") { act.showSettings() })
-            return true
-        }
-        if (need != null && !Hub.can(need)) {
-            v.addView(emptyState(act, "Запрещено на ПК", "Разреши этот доступ в окне PocketLink на компьютере (раздел «Разрешения»)."))
-            return true
-        }
-        return false
-    }
-
     private fun listRow(title: String, sub: String, onClick: () -> Unit): View {
         val r = vbox(act, 14).apply { background = ripple(roundBg(T.panel, 14, act, T.line, 1)); isClickable = true; setOnClickListener { onClick() } }
-        r.addView(tv(act, title, 15f).apply { setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END })
+        r.addView(tv(act, title, 15f))
         if (sub.isNotEmpty()) r.addView(muted(act, sub, 12f), lp(t = 2, ctx = act))
         r.layoutParams = lp(t = 6, ctx = act)
         return r
     }
 
     private fun renderCommands() {
-        val v = views[0]
+        if (shortcuts.root.parent == null) {
+            views[0].addView(shortcuts.root, lp(t=6,ctx=act))
+            views[0].addView(commandExtras)
+        }
+        shortcuts.render()
+        val v = commandExtras
         v.removeAllViews()
-        shortcuts.render(v)
         if(Modules.enabled(act,"automation"))v.addView(btn(act,"Мои макросы · последовательности",3){act.openUtility(MacroPage(act))},lp(t=8,ctx=act))
         v.addView(sectionTitle(act, "Инструменты"))
         val tools = card(act, 4)
-        tools.addView(actionRow(act, "YouTube", "Поиск и управление видео") { act.openUtility(YouTubePage(act)) })
+        if (Modules.available(act,"youtube")) tools.addView(actionRow(act, "YouTube", "Поиск и управление видео") { act.openUtility(YouTubePage(act)) })
         tools.addView(actionRow(act, "Микшер", "Звук приложений и аудиовыход") { act.openUtility(MixerPage(act)) }, lp(t = 4, ctx = act))
-        tools.addView(actionRow(act, "Окна ПК", "Программы и состояние компьютера") { act.openUtility(DesktopPage(act)) }, lp(t = 4, ctx = act))
+        if (Modules.available(act,"desktop")) tools.addView(actionRow(act, "Окна ПК", "Программы и состояние компьютера") { act.openUtility(DesktopPage(act)) }, lp(t = 4, ctx = act))
         v.addView(tools)
         v.addView(sectionTitle(act, "Команды с компьютера"))
         if (Hub.state != Hub.State.ONLINE) {
@@ -87,11 +91,14 @@ class ToolsPage(act: MainActivity) : Page(act) {
             return
         }
         if (!Hub.can("commands")) { v.addView(muted(act, "Запуск команд запрещён в настройках ПК")); return }
+        val source = Hub.conn
         val cmds = Hub.commands
         val profiles = linkedSetOf("Все")
         for (i in 0 until cmds.length()) profiles += cmds.optJSONObject(i)?.optString("profile", "Основные") ?: "Основные"
+        if (commandProfile !in profiles) commandProfile = "Все"
         v.addView(btn(act, "Профиль: $commandProfile", 3) {
             AlertDialog.Builder(act).setTitle("Профиль кнопок").setItems(profiles.toTypedArray()) { _, index ->
+                if (source !== Hub.conn || !shown || mode != 0) return@setItems
                 commandProfile = profiles.elementAt(index)
                 renderCommands()
             }.show()
@@ -101,7 +108,10 @@ class ToolsPage(act: MainActivity) : Page(act) {
             val c = cmds.optJSONObject(i) ?: continue
             if (commandProfile != "Все" && c.optString("profile", "Основные") != commandProfile) continue
             v.addView(listRow(c.optString("name"), if (c.optString("type") == "keys") "сочетание клавиш" else "запуск") {
-                val run = { Hub.send(JSONObject().put("t", "cmd.run").put("id", c.optString("id"))) }
+                val run = {
+                    if (!shown || mode != 0 || source !== Hub.conn || !Hub.can("commands")) Hub.toast("Подключение изменилось. Повторите выбор команды.")
+                    else Hub.send("cmd.run", "id" to c.optString("id"))
+                }
                 if (c.optBoolean("confirm")) {
                     AlertDialog.Builder(act).setTitle(c.optString("name")).setMessage("Выполнить на ПК?")
                         .setPositiveButton("Да") { _, _ -> run() }.setNegativeButton("Отмена", null).show()
@@ -110,54 +120,10 @@ class ToolsPage(act: MainActivity) : Page(act) {
         }
     }
 
-    private fun renderApps() {
-        val v = views[1]
-        if (offline(v, "commands")) return
-        v.addView(muted(act, if (!appsLoaded) "Загружаю список программ…" else "Нажми, чтобы запустить на ПК").apply { setPadding(act.dp(4), act.dp(8), 0, act.dp(4)) })
-        v.addView(btn(act, "Обновить программы", 3) { appsLoaded = false; Hub.send("apps.get") }, lp(t = 6, ctx = act))
-        val result = vbox(act)
-        fun showResults() {
-            result.removeAllViews()
-            val filtered = apps.filter { it.optString("n").contains(appsSearch, ignoreCase = true) }
-            if (appsLoaded && filtered.isEmpty()) result.addView(muted(act, "Программы не найдены"))
-            for (a in filtered) result.addView(listRow(a.optString("n"), "") { Hub.send("apps.run", "id" to a.optInt("id")); Hub.toast("Запускаю: " + a.optString("n")) })
-        }
-        v.addView(android.widget.EditText(act).apply {
-            hint = "Найти программу"; setSingleLine(); setText(appsSearch); setTextColor(T.text); setHintTextColor(T.muted)
-            addTextChangedListener(object : android.text.TextWatcher {
-                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { appsSearch = s?.toString().orEmpty(); showResults() }
-                override fun afterTextChanged(s: android.text.Editable?) {}
-            })
-        }, lp(t = 8, b = 8, ctx = act))
-        v.addView(result); showResults()
-    }
-
-    private fun renderProcs() {
-        val v = views[2]
-        if (offline(v, "processes")) return
-        v.addView(btn(act, "Обновить список", 3) { Hub.send(JSONObject().put("t", "proc.get")) }, lp(t = 4, b = 2, ctx = act))
-        for (p in procs) {
-            val title = p.optString("title").ifEmpty { p.optString("n") }
-            v.addView(listRow(title, "${p.optString("n")} · ${fmtSize(p.optLong("mem"))}") {
-                AlertDialog.Builder(act).setTitle(p.optString("n")).setMessage("Завершить процесс на ПК? Несохранённые данные пропадут.")
-                    .setPositiveButton("Завершить") { _, _ ->
-                        Hub.send(JSONObject().put("t", "proc.kill").put("pid", p.optInt("pid")))
-                        Hub.main.postDelayed({ Hub.send(JSONObject().put("t", "proc.get")) }, 800)
-                    }.setNegativeButton("Отмена", null).show()
-            })
-        }
-    }
-
-    private fun power(action: String, title: String, delay: Int = 0) {
-        AlertDialog.Builder(act).setTitle(title).setMessage(if (delay > 0) "Через ${delay / 60} мин." else "Выполнить на ПК сейчас?")
-            .setPositiveButton("Да") { _, _ -> Hub.send(JSONObject().put("t", "power").put("action", action).put("delay", delay)) }
-            .setNegativeButton("Отмена", null).show()
-    }
-
     private fun renderPower() {
         val v = views[3]
         v.removeAllViews()
+        v.setPadding(act.dp(12),0,act.dp(12),act.dp(16))
         // включение по сети работает, даже когда ПК выключен
         val pc = Prefs.lastPc()
         v.addView(sectionTitle(act, "Включить ПК"))
@@ -169,6 +135,14 @@ class ToolsPage(act: MainActivity) : Page(act) {
         v.addView(btn(act,"Таймер выключения ПК",3){act.openUtility(PowerTimerPage(act))},lp(t=8,ctx=act))
         if (Hub.state != Hub.State.ONLINE) return
         if (!Hub.can("power")) { v.addView(muted(act, "Управление питанием запрещено на ПК").apply { setPadding(0, act.dp(16), 0, 0) }); return }
+        val owner = PowerTarget.current() ?: return
+        fun stillHere() = shown && mode == 3 && owner.valid()
+        fun power(action: String, title: String, delay: Int = 0) {
+            if (!stillHere()) return
+            if (delay > 0 && Hub.supportsPowerTimer)
+                act.openUtility(PowerTimerPage(act, initialMinutes = delay / 60))
+            else act.powerConfirmation.ask(owner, action, title, delay)
+        }
         v.addView(sectionTitle(act, "Управление"))
         val items = listOf(
             Triple("lock", "Заблокировать", 0), Triple("sleep", "Спящий режим", 0), Triple("hibernate", "Гибернация", 0),
@@ -182,12 +156,25 @@ class ToolsPage(act: MainActivity) : Page(act) {
             v.addView(row, lp(b = 8, ctx = act))
         }
         v.addView(sectionTitle(act, "Выключить по таймеру"))
-        val row = hbox(act)
-        for (min in intArrayOf(15, 30, 60, 120)) {
-            row.addView(btn(act, "$min мин") { power("shutdown", "Выключить ПК", min * 60) }, lp(0, weight = 1f, r = if (min == 120) 0 else 6, ctx = act))
+        val presets = listOf(15, 30, 60, 120)
+        val cfg = act.resources.configuration
+        val columns = if (cfg.screenWidthDp < 450 || cfg.fontScale > 1.15f) 2 else 4
+        for (pair in presets.chunked(columns)) {
+            val row = hbox(act)
+            pair.forEachIndexed { index, min ->
+                row.addView(btn(act, "$min мин") { power("shutdown", "Выключить ПК", min * 60) },
+                    lp(0, weight = 1f, r = if (index == pair.lastIndex) 0 else 6, ctx = act))
+            }
+            v.addView(row, lp(b = 6, ctx = act))
         }
-        v.addView(row)
-        v.addView(btn(act, "Отменить выключение", 3) { Hub.send(JSONObject().put("t", "power").put("action", "abort").put("delay", 0)) }, lp(t = 8, ctx = act))
+        if (Hub.supportsPowerTimer) {
+            v.addView(muted(act, "Изменить или отменить таймер можно в разделе «Таймер выключения ПК»."))
+            v.addView(sectionTitle(act, "Системное выключение Windows"))
+            v.addView(muted(act, "Эта кнопка прерывает только уже начатое выключение Windows."))
+        }
+        v.addView(btn(act, "Отменить выключение", 3) {
+            if (stillHere()) owner.send("abort")
+        }, lp(t = 8, ctx = act))
     }
 
     private fun refreshSections(){
@@ -196,25 +183,30 @@ class ToolsPage(act: MainActivity) : Page(act) {
         container.addView(seg.view,0,lp(l=12,t=4,r=12,b=6,ctx=act));if(mode !in sections)mode=0
         seg.select(sections.indexOf(mode));for(c in 0 until body.childCount)body.getChildAt(c).visibility=if(c==mode)View.VISIBLE else View.GONE
     }
-    override fun onShow() { appsLoaded = false;refreshSections();render() }
+    override fun onShow() {
+        shown = true
+        refreshSections()
+        render()
+    }
+    override fun onHide() {
+        shown = false
+        if (mode == 0) { shortcuts.hideKeyboard(); commandExtras.visibility = View.VISIBLE }
+        if (mode in 1..2) panel(mode).hideKeyboard()
+        for (i in 1..2) if (views[i].childCount > 0) panel(i).reset(forgetSearch = false)
+    }
 
-    override fun onHub(ev: String, data: Any?) {
-        when (ev) {
+    override fun onHub(ev:String,data:Any?) {
+        if (!shown) return
+        when(ev) {
             "json" -> {
                 val m = data as? JSONObject ?: return
-                when (m.optString("t")) {
-                    "apps.list" -> {
-                        appsLoaded = true
-                        apps = (0 until (m.optJSONArray("apps")?.length() ?: 0)).mapNotNull { m.optJSONArray("apps")?.optJSONObject(it) }
-                        if (mode == 1) renderApps()
-                    }
-                    "proc.list" -> {
-                        procs = (0 until (m.optJSONArray("procs")?.length() ?: 0)).mapNotNull { m.optJSONArray("procs")?.optJSONObject(it) }
-                        if (mode == 2) renderProcs()
-                    }
-                }
+                for (i in 1..2) if (views[i].childCount > 0) panel(i).onMessage(m)
             }
-            "config", "state", "modules" -> {refreshSections();render()}
+            "config","state","modules" -> {
+                for (i in 1..2) if (views[i].childCount > 0) panel(i).reconcile()
+                refreshSections()
+                render()
+            }
         }
     }
 }

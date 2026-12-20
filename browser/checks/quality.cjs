@@ -6,13 +6,21 @@ async function main(){
  const settings={click(){menu=menu==='closed'?'main':'closed'}};
  const row=(label,click)=>({textContent:label,querySelector:()=>({textContent:label}),getAttribute:()=>null,click});
  const quality=row('Качество',()=>menu='quality');
- const options=['Авто','1080p60','720p','1080p Premium'].map(label=>row(label,()=>{video.videoHeight=label.startsWith('1080')?1080:720;menu='closed'}));
+ const options=['Автонастройка','1080p60','720p','1080p Premium'].map(label=>row(label,()=>{video.videoHeight=label.startsWith('1080')?1080:720;menu='closed'}));
+ options[0].getAttribute=name=>name==='aria-checked'?'true':null;
+ const extra=row('1080p',()=>{throw Error('Premium is not selectable');});
+ extra.textContent='1080p Premium';
+ options.push(extra);
  const like={disabled:false,getAttribute:()=>liked?'true':'false',click(){likeClicks++;if(!loginRequired)liked=!liked}};
  const context={crypto:require('node:crypto'),chrome:{runtime:{onMessage:{addListener(){}},sendMessage(){}}},URL,location:{href:'https://www.youtube.com/watch?v=abcdefghijk'},Date,setTimeout,clearTimeout,setInterval(){},AbortSignal,
  document:{title:'Fixture',querySelector(selector){if(selector==='video')return video;if(selector==='.ytp-settings-button')return settings;if(selector.startsWith('.html5-video-player'))return ad?{}:null;if(selector.startsWith('ytd-segmented'))return likePresent?like:null;return null},querySelectorAll(){return menu==='main'?[quality]:menu==='quality'?options:[]}},fetch(){throw Error('No network in DOM fixture')}};
  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../youtube.js'),'utf8'),context);
  const execute=command=>context.execute(command);
+ for (const label of ['Автонастройка','Авто','Автоматически','Auto (720p)']) assert.equal(context.qualityValue(label),'auto',label);
+ for (const label of ['Автоповтор','Автонастройка Premium','1080p Премиум','1080p повышенный битрейт Premium']) assert.equal(context.qualityValue(label),null,label);
  let state=await execute({action:'quality.get'});assert.deepEqual(Array.from(state.qualities,x=>x.value),['auto','1080p60','720p']);assert.equal(menu,'closed');assert.equal(state.qualityRevision,1);
+ assert.equal(state.qualities[0].label,'Авто · выбрано');
+ state=await execute({action:'quality.set',value:'auto',videoId:'abcdefghijk'});assert.equal(state.qualityRequested,'auto');
  state=await execute({action:'quality.set',value:'1080p60',videoId:'abcdefghijk'});assert.equal(video.videoHeight,1080);assert.equal(state.qualityRequested,'1080p60');
  await assert.rejects(execute({action:'quality.set',value:'1080p',videoId:'12345678901'}),/изменилось/);
  await assert.rejects(execute({action:'quality.set',value:'javascript:bad',videoId:'abcdefghijk'}));

@@ -13,8 +13,8 @@ import android.content.Intent
 import android.os.Build
 import android.view.MotionEvent
 import android.view.View
-import android.widget.LinearLayout
-import kotlin.math.roundToInt
+import android.widget.SeekBar
+import android.widget.TextView
 
 /** Standard Bluetooth HID reports. The operating system pairs and authenticates the host. */
 @SuppressLint("MissingPermission", "ClickableViewAccessibility")
@@ -24,15 +24,21 @@ class BluetoothPage(act: MainActivity) : Page(act) {
     private var host: BluetoothDevice? = null
     private var registered = false
     private var shown = false
+    private var epoch = 0
+    private var starting = false
     private var mouseButtons = 0
-    private var gameButtons = 0
+    private val controls = mutableListOf<TextView>()
+    private val triggers = mutableListOf<SeekBar>()
+    private val sticks = mutableListOf<JoystickView>()
+    private var arrowsHeld = 0
+    private var buttonsHeld = 0
     private var axisX = 0
     private var axisY = 0
     private var rightX = 0
     private var rightY = 0
     private var leftTrigger = -127
     private var rightTrigger = -127
-    private val state = muted(act, "Нажми «Включить Bluetooth-пульт»")
+    private val state = muted(act, act.getString(R.string.bt_intro))
     private val pad = TouchpadView(act)
     private val body = vbox(act, 12)
     override val root: View = android.widget.ScrollView(act).apply { addView(body) }
@@ -41,11 +47,14 @@ class BluetoothPage(act: MainActivity) : Page(act) {
         body.addView(state)
         body.addView(btn(act, "Включить Bluetooth-пульт", 1) {
             val permissions = if (Build.VERSION.SDK_INT >= 31) arrayOf(Manifest.permission.BLUETOOTH_CONNECT) else emptyArray()
-            act.askPerms(permissions) { start() }
+            act.askPerms(permissions) {
+                if (shown && permitted(Manifest.permission.BLUETOOTH_CONNECT)) start()
+            }
         })
         body.addView(btn(act, "Сделать телефон видимым для ПК") {
             val permissions = if (Build.VERSION.SDK_INT >= 31) arrayOf(Manifest.permission.BLUETOOTH_ADVERTISE) else emptyArray()
             act.askPerms(permissions) {
+                if (!shown || !permitted(Manifest.permission.BLUETOOTH_ADVERTISE)) return@askPerms
                 try { act.startActivity(Intent(android.bluetooth.BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)
                     .putExtra(android.bluetooth.BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 120)) }
                 catch (_: Exception) { Hub.toast("Открой Bluetooth в настройках телефона") }
@@ -79,28 +88,38 @@ class BluetoothPage(act: MainActivity) : Page(act) {
         val keys = hbox(act)
         for ((label, code) in listOf("Esc" to 41, "Enter" to 40, "Пробел" to 44, "⌫" to 42))
             keys.addView(btn(act, label) { keyboard(code); keyboard(0) }.apply{setPadding(act.dp(4),act.dp(8),act.dp(4),act.dp(8))}, lp(0, weight = 1f))
-        body.addView(keys)
+        body.addView(keys,lp(t=8,ctx=act))
         body.addView(muted(act, "Геймпад Bluetooth · направления и кнопки", 12f))
-        val arrows = hbox(act)
-        for ((label, x, y) in listOf(Triple("←", -127, 0), Triple("↑", 0, -127), Triple("↓", 0, 127), Triple("→", 127, 0))) {
-            arrows.addView(held(label, { axisX = x; axisY = y; gamepad() }, { axisX = 0; axisY = 0; gamepad() }), lp(0, weight = 1f))
+        val arrows=hbox(act)
+        val directions=listOf("←" to "Влево","↑" to "Вверх","↓" to "Вниз","→" to "Вправо")
+        for ((index,direction) in directions.withIndex()) {
+            val (label,description)=direction
+            val mask=1 shl index
+            arrows.addView(held(label,{ arrowsHeld=arrowsHeld or mask;gamepad() },
+                { arrowsHeld=arrowsHeld and mask.inv();gamepad() }).apply {
+                contentDescription=description
+            }, lp(0,weight=1f,r=if(index<3)4 else 0,ctx=act))
         }
-        body.addView(arrows)
+        body.addView(arrows,lp(t=6,ctx=act))
         for(group in listOf("A", "B", "X", "Y", "L", "R", "Start", "Select").withIndex().chunked(4)){
             val buttons = hbox(act)
             for ((index, label) in group) {
-                buttons.addView(held(label, { gameButtons = gameButtons or (1 shl Prefs.gamepadButton(index)); gamepad() },
-                { gameButtons = gameButtons and (1 shl Prefs.gamepadButton(index)).inv(); gamepad() }), lp(0, weight = 1f))
+                val mask=1 shl index
+                buttons.addView(held(label, { buttonsHeld=buttonsHeld or mask;gamepad() },
+                    { buttonsHeld=buttonsHeld and mask.inv();gamepad() }),lp(0,weight=1f,r=if(index%4<3)4 else 0,ctx=act))
             }
             body.addView(buttons,lp(t=4,ctx=act))
         }
-        val sticks = hbox(act)
-        sticks.addView(JoystickView(act) { x, y -> axisX = x; axisY = y; gamepad() }, lp(0, h = act.dp(120), weight = 1f))
-        sticks.addView(JoystickView(act) { x, y -> rightX = x; rightY = y; gamepad() }, lp(0, h = act.dp(120), weight = 1f))
-        body.addView(sticks)
-        for (left in listOf(true, false)) {
+        val row = hbox(act)
+        sticks += JoystickView(act) { x, y -> axisX=x; axisY=y; gamepad() }
+        sticks += JoystickView(act) { x, y -> rightX=x; rightY=y; gamepad() }
+        for (stick in sticks) row.addView(stick,lp(0,h=act.dp(120),weight=1f))
+        body.addView(row)
+        for (left in listOf(true,false)) {
             body.addView(tv(act, if (left) "Левый курок" else "Правый курок", 12f))
-            body.addView(android.widget.SeekBar(act).apply {
+            body.addView(SeekBar(act).apply {
+                triggers.add(this)
+                contentDescription=if (left) "Левый курок" else "Правый курок"
                 max = 254
                 setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
                     override fun onProgressChanged(bar: android.widget.SeekBar, progress: Int, fromUser: Boolean) {
@@ -121,7 +140,7 @@ class BluetoothPage(act: MainActivity) : Page(act) {
                 AlertDialog.Builder(act).setTitle(names[index]).setSingleChoiceItems(
                     Array(16) { "Кнопка " + (it + 1) }, Prefs.gamepadButton(index)
                 ) { dialog, selected ->
-                    gameButtons = 0
+                    buttonsHeld = 0
                     gamepad()
                     Prefs.setGamepadButton(index, selected)
                     dialog.dismiss()
@@ -130,11 +149,22 @@ class BluetoothPage(act: MainActivity) : Page(act) {
             }
 
     private var scrollRemainder = 0
-    private fun held(label: String, down: () -> Unit, up: () -> Unit): View = btn(act, label) {}.apply {
-        setOnTouchListener { _, event ->
+    private fun held(label: String, down: () -> Unit, up: () -> Unit): View = btn(act,label) { down();up() }.apply {
+        controls.add(this)
+        setPadding(act.dp(3),act.dp(8),act.dp(3),act.dp(8))
+        setOnTouchListener { view,event ->
             when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> down()
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> up()
+                MotionEvent.ACTION_DOWN -> {
+                    view.parent?.requestDisallowInterceptTouchEvent(true)
+                    view.isPressed=true
+                    setTextColor(T.accent)
+                    down()
+                }
+                MotionEvent.ACTION_UP,MotionEvent.ACTION_CANCEL -> {
+                    view.isPressed=false
+                    setTextColor(T.text)
+                    up()
+                }
             }
             true
         }
@@ -146,60 +176,116 @@ class BluetoothPage(act: MainActivity) : Page(act) {
     }
     private fun mouse(x: Int, y: Int, wheel: Int) = report(1, byteArrayOf(mouseButtons.toByte(), x.toByte(), y.toByte(), wheel.toByte()))
     private fun keyboard(code: Int) = report(2, byteArrayOf(0, 0, code.toByte(), 0, 0, 0, 0, 0))
-    private fun gamepad() = report(3, byteArrayOf(gameButtons.toByte(), (gameButtons shr 8).toByte(),
-        axisX.toByte(), axisY.toByte(), rightX.toByte(), rightY.toByte(), leftTrigger.toByte(), rightTrigger.toByte()))
+    private fun gamepad() = report(3, gamepadReport())
+    internal fun gamepadReport():ByteArray {
+        var buttons=0
+        for(index in 0..7) if(buttonsHeld and (1 shl index)!=0) buttons=buttons or (1 shl Prefs.gamepadButton(index))
+        fun axis(negative:Int,positive:Int,stick:Int)=when(arrowsHeld and (negative or positive)) {
+            0 -> stick
+            negative -> -127
+            positive -> 127
+            else -> 0
+        }.toByte()
+        // Bit order follows the four direction controls: left, up, down, right.
+        return byteArrayOf(buttons.toByte(),(buttons shr 8).toByte(),axis(1,8,axisX),axis(2,4,axisY),
+            rightX.toByte(),rightY.toByte(),leftTrigger.toByte(),rightTrigger.toByte())
+    }
+
+    private fun permitted(permission:String):Boolean {
+        if (Build.VERSION.SDK_INT < 31 || Features.granted(permission)) return true
+        state.setText(R.string.bt_nearby_denied)
+        return false
+    }
 
     private fun selectHost() {
+        if (Build.VERSION.SDK_INT>=31 && !permitted(Manifest.permission.BLUETOOTH_CONNECT)) return
         if (!registered) { Hub.toast("Сначала включи Bluetooth-пульт"); return }
-        val devices = adapter?.bondedDevices?.toList().orEmpty()
-        if (devices.isEmpty()) { Hub.toast("Сначала создай пару с ПК в настройках Bluetooth"); return }
-        AlertDialog.Builder(act).setTitle("Выбрать ПК").setItems(devices.map { it.name ?: it.address }.toTypedArray()) { _, index ->
-            profile?.connect(devices[index])
-        }.show()
+        try {
+            val devices = adapter?.bondedDevices?.toList().orEmpty()
+            if (devices.isEmpty()) { Hub.toast("Сначала создай пару с ПК в настройках Bluetooth"); return }
+            AlertDialog.Builder(act).setTitle("Выбрать ПК").setItems(devices.map { it.name ?: it.address }.toTypedArray()) { _, index ->
+                if (shown && runCatching { profile?.connect(devices[index]) }.getOrNull() != true)
+                    state.setText(R.string.bt_connection_failed)
+            }.show()
+        } catch (_: SecurityException) { state.setText(if(Build.VERSION.SDK_INT>=31) R.string.bt_nearby_denied else R.string.bt_hid_denied) }
     }
 
     private fun start() {
-        if (adapter == null || !adapter.isEnabled) { Hub.toast("Включи Bluetooth на телефоне"); return }
-        if (profile != null) return
-        state.text = state.context.getString(R.string.bt_starting)
-        val accepted = adapter.getProfileProxy(act, object : BluetoothProfile.ServiceListener {
+        val radio = adapter
+        if (radio == null) { state.setText(R.string.bt_radio_missing); return }
+        if (!runCatching { radio.isEnabled }.getOrDefault(false)) { state.setText(R.string.bt_radio_disabled); return }
+        if (starting || registered) return
+        val attempt = ++epoch
+        starting = true
+        state.setText(R.string.bt_starting)
+        fun current() = shown && epoch == attempt
+        fun fail(message:String) {
+            if (!current()) return
+            release()
+            state.text = message
+        }
+        val listener=object : BluetoothProfile.ServiceListener {
             override fun onServiceConnected(type: Int, proxy: BluetoothProfile) {
-                if (!shown) { adapter.closeProfileProxy(BluetoothProfile.HID_DEVICE, proxy); return }
-                val hid = proxy as BluetoothHidDevice
+                val hid = proxy as? BluetoothHidDevice
+                if (!current() || hid == null) {
+                    runCatching { radio.closeProfileProxy(type, proxy) }
+                    fail(act.getString(R.string.bt_hid_unavailable))
+                    return
+                }
                 profile = hid
                 val description = BluetoothHidDeviceAppSdpSettings("PocketLink", "Mouse, keyboard and gamepad", "PocketLink", 0, descriptor)
-                val ok = hid.registerApp(description, null, null, act.mainExecutor, object : BluetoothHidDevice.Callback() {
+                val callback=object : BluetoothHidDevice.Callback() {
                     override fun onAppStatusChanged(device: BluetoothDevice?, active: Boolean) {
-                        if (!active) pad.cancelGesture()
-                        registered = active
-                        state.text = if (active) "Готово. Выбери сопряжённый ПК." else "Bluetooth-пульт выключен системой"
+                        if (!current() || profile !== hid) return
+                        if (!active) { fail("Система выключила Bluetooth-пульт. Нажмите «Включить Bluetooth-пульт» ещё раз."); return }
+                        registered = true
+                        starting = false
+                        state.text = "Готово. Выбери сопряжённый ПК."
                     }
                     override fun onConnectionStateChanged(device: BluetoothDevice, connection: Int) {
+                        if (!current() || profile !== hid) return
                         val next = if (connection == BluetoothProfile.STATE_CONNECTED) device else null
-                        if (next != host) pad.cancelGesture()
+                        if (next == null && host != null && device != host) return
+                        if (next != host) resetInput()
                         host = next
-                        state.text = if (host != null) "Подключено: " + device.name else "Нет Bluetooth-связи с ПК"
+                        state.text = if (host != null) "Подключено: " + (runCatching { device.name }.getOrNull() ?: "ПК") else "Нет Bluetooth-связи с ПК"
                     }
-                })
-                if (!ok) state.text = state.context.getString(R.string.bt_hid_denied)
+                }
+                if (!runCatching { hid.registerApp(description, null, null, act.mainExecutor, callback) }.getOrDefault(false))
+                    fail(act.getString(R.string.bt_hid_denied))
             }
             override fun onServiceDisconnected(type: Int) {
-                pad.cancelGesture()
-                profile = null; host = null; registered = false
+                fail("Bluetooth-соединение прервано. Включите пульт ещё раз.")
             }
-        }, BluetoothProfile.HID_DEVICE)
-        if (!accepted) state.text = state.context.getString(R.string.bt_hid_unavailable)
+        }
+        if (!runCatching { radio.getProfileProxy(act, listener, BluetoothProfile.HID_DEVICE) }.getOrDefault(false)) {
+            fail(act.getString(R.string.bt_hid_unavailable))
+        } else state.postDelayed({
+            if (current() && starting) fail("Bluetooth не ответил. Выключите и включите Bluetooth на телефоне и повторите.")
+        },10000)
     }
 
     override fun onShow() { shown = true; pad.sensitivity = Prefs.pointerSensitivity }
     override fun onHide() {
-        pad.cancelGesture()
         shown = false
-        mouseButtons = 0; gameButtons = 0; axisX = 0; axisY = 0
+        release()
+        state.setText(R.string.bt_intro)
+    }
+    private fun resetInput() {
+        pad.cancelGesture()
+        mouseButtons = 0; scrollRemainder=0; buttonsHeld=0; arrowsHeld=0; axisX=0; axisY=0
         rightX = 0; rightY = 0; leftTrigger = -127; rightTrigger = -127
+        controls.forEach { it.isPressed=false;it.setTextColor(T.text) }
+        sticks.forEach { it.reset() }
+        triggers.forEach { it.progress=0 }
         mouse(0, 0, 0); keyboard(0); gamepad()
+    }
+    private fun release() {
+        epoch++
+        starting = false
+        resetInput()
         runCatching { profile?.unregisterApp() }
-        profile?.let { adapter?.closeProfileProxy(BluetoothProfile.HID_DEVICE, it) }
+        profile?.let { runCatching { adapter?.closeProfileProxy(BluetoothProfile.HID_DEVICE, it) } }
         profile = null; host = null; registered = false
     }
 

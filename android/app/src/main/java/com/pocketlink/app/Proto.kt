@@ -20,12 +20,16 @@ object Proto {
     const val PING = 0x40
     const val MSG = 0x60
     const val SCREEN = 0x70
+    const val TABLET = 0x73
+    const val TABLET_USB_PORT = 48268
     const val MICROPHONE = 0x71
     const val CAMERA = 0x72
 
     const val UDP_MOVE = 1
     const val UDP_SCROLL = 2
 
+    // Matches Windows InputInjector.TextChunks. Count UTF-16 units before sending.
+    const val MAX_TYPED_UNITS = 4096
     const val MAX_FRAME = 1 shl 20
 
     const val AUTH_PIN = 0

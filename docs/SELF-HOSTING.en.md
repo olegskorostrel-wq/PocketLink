@@ -41,7 +41,7 @@ This is a fresh installation on **Debian 13 with systemd**, Bash, sudo and SSH. 
 <a id="package"></a>
 ## 2. Download and verify
 
-The [server bundle](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.17-preview/PocketLink-Wake-Helper-1.0.0-sources.zip) includes **Relay 1.3.1**, **Wake Helper 1.0.0**, service templates, tests and these guides. The filename version refers to the helper. Use [this release](https://github.com/olegskorostrel-wq/PocketLink/releases/tag/v1.16.17-preview) with Android 1.16.17 and Windows 1.14.12. The archive has not changed since Android 1.16.16, so the commands below keep the pocketlink-1.16.16 folder name. The new touchpad gesture requires no server update.
+The [server bundle](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.25-preview/PocketLink-Wake-Helper-1.0.0-sources.zip) includes **Relay 1.3.1**, **Wake Helper 1.0.0**, service templates, tests and these guides. The filename version refers to the helper. Use [this release](https://github.com/olegskorostrel-wq/PocketLink/releases/tag/v1.16.25-preview) with Android 1.16.25 and Windows 1.14.23. This bundle refreshes the guides and screenshots. If you already run Relay 1.3.1 and Wake Helper 1.0.0, keep your installation, rooms and pairings. The following commands are for a fresh install.
 
 ```bash
 sudo apt update
@@ -58,9 +58,9 @@ The following block creates a new directory. If it already exists, stop and chec
 (
   set -eu
   umask 077
-  mkdir "$HOME/pocketlink-1.16.16"
-  cd "$HOME/pocketlink-1.16.16"
-  base='https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.17-preview'
+  mkdir "$HOME/pocketlink-1.16.25"
+  cd "$HOME/pocketlink-1.16.25"
+  base='https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.25-preview'
   zip=PocketLink-Wake-Helper-1.0.0-sources.zip
   curl -fL "$base/SHA256SUMS.txt" -o SHA256SUMS.txt
   curl -fL "$base/$zip" -o "$zip"
@@ -99,7 +99,7 @@ For **A**, leave `proxy=caddy`. For **B**, change that line to `proxy=cloudflare
 (
   set -eu
   umask 077
-  cd "$HOME/pocketlink-1.16.16/relay"
+  cd "$HOME/pocketlink-1.16.25/relay"
   proxy=caddy
   case "$proxy" in caddy|cloudflare) ;; *) exit 1 ;; esac
   reg=/etc/pocketlink-relay
@@ -146,7 +146,7 @@ Expect **404** at the root and a listener on **127.0.0.1:47881**. There is no la
 
 ```bash
 sudo apt install caddy
-cd "$HOME/pocketlink-1.16.16/relay"
+cd "$HOME/pocketlink-1.16.25/relay"
 cat deploy/Caddyfile.example
 sudo cp -an /etc/caddy/Caddyfile "/etc/caddy/Caddyfile.before-pocketlink.$(date +%s)"
 sudoedit /etc/caddy/Caddyfile
@@ -182,7 +182,7 @@ cloudflared tunnel route dns pocketlink relay.example.com
 (
   set -eu
   umask 077
-  cd "$HOME/pocketlink-1.16.16/relay"
+  cd "$HOME/pocketlink-1.16.25/relay"
   uuid='REPLACE-WITH-TUNNEL-UUID'
   domain='relay.example.com'
   printf '%s\n' "$uuid" | grep -Eq '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'

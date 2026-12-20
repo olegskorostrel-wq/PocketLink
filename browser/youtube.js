@@ -1,11 +1,44 @@
 'use strict';
 const api = typeof browser !== 'undefined' ? browser : chrome;
 let qualityChoices=[],qualityVideo='',qualityRequested='',qualityRevision=0,qualityToken='';
-const videoId=()=>new URL(location.href).searchParams.get('v')||'';
-const playerVideo=()=>document.querySelector('#movie_player video.html5-main-video')||document.querySelector('video');
+function videoId() {
+  const url = new URL(location.href);
+  const candidate = url.searchParams.get('v') || /^\/(?:shorts|live)\/([a-zA-Z0-9_-]{11})(?:\/|$)/.exec(url.pathname)?.[1] || '';
+  return /^[a-zA-Z0-9_-]{11}$/.test(candidate) ? candidate : '';
+}
+function playerVideo() {
+  if (!videoId()) return null; // Never send controls to a hover preview on the home/search page.
+  if (new URL(location.href).pathname.startsWith('/shorts/')) {
+    return document.querySelector('ytd-reel-video-renderer[is-active] video.html5-main-video') ||
+      document.querySelector('#shorts-player video.html5-main-video');
+  }
+  return document.querySelector('#movie_player video.html5-main-video') ||
+    document.querySelector('#movie_player video') || document.querySelector('video');
+}
+function visible(element) {
+  return Boolean(element && !element.hidden && element.getAttribute?.('aria-hidden') !== 'true' &&
+    (!element.getClientRects || element.getClientRects().length > 0) &&
+    (typeof getComputedStyle !== 'function' || getComputedStyle(element).visibility !== 'hidden'));
+}
+function isLive(video) {
+  if (!video) return false;
+  // YouTube creates the Live badge for ordinary videos and hides it with display:none.
+  return video.duration === Infinity || Boolean(document.querySelector('#movie_player.ytp-live, ytd-watch-flexy[is-live]')) ||
+    visible(document.querySelector('.ytp-live-badge:not([disabled])'));
+}
+function available(button) {
+  return Boolean(button && !button.disabled && button.getAttribute?.('aria-disabled') !== 'true');
+}
+const control = selector => document.querySelector('#movie_player ' + selector) || document.querySelector(selector);
 const isAd=()=>Boolean(document.querySelector('.html5-video-player.ad-showing, .html5-video-player.ad-interrupting'));
 function likeButton(){return document.querySelector('ytd-segmented-like-dislike-button-renderer like-button-view-model button, ytd-segmented-like-dislike-button-renderer #segmented-like-button button, #top-level-buttons-computed > ytd-toggle-button-renderer:first-child button');}
-function qualityValue(label){const text=String(label||'').trim();if(/premium|премиум|улучшенн/i.test(text))return null;if(/^(auto|авто|автоматически)(\b|\s|$)/i.test(text))return 'auto';return /^(\d{3,4}p(?:\d{2,3})?)(?:\b|\s|$)/.exec(text)?.[1]||null;}
+const premiumQuality = /premium|премиум|улучшенн/i;
+function qualityValue(label) {
+  const text = String(label || '').trim();
+  if (premiumQuality.test(text)) return null;
+  if (/^(?:auto|авто|автонастройка|автоматически)(?:\s|\(|$)/i.test(text)) return 'auto';
+  return /^(\d{3,4}p(?:\d{2,3})?)(?:\b|\s|$)/.exec(text)?.[1] || null;
+}
 const menuRows=()=>Array.from(document.querySelectorAll?.('.ytp-settings-menu .ytp-menuitem')||[]).filter(row=>row.getAttribute('aria-disabled')!=='true'&&(!row.getClientRects||row.getClientRects().length>0));
 const menuLabel=row=>row.querySelector('.ytp-menuitem-label')?.textContent?.trim()||row.textContent?.trim()||'';
 async function waitMenu(test){const until=Date.now()+2200;while(!test()){if(Date.now()>until)throw Error('Меню YouTube не ответило. Обновите вкладку и повторите действие');await new Promise(ok=>setTimeout(ok,50));}}
@@ -25,7 +58,13 @@ async function openQuality(){
     await waitMenu(()=>menuRows().some(row=>qualityValue(menuLabel(row))));rows=menuRows();
   }
   if(requestedVideo!==videoId()||originalPlayer!==playerVideo()||isAd())throw Error('Видео изменилось. Обновите список качества');
-  const options=rows.map(row=>({row,value:qualityValue(menuLabel(row)),label:menuLabel(row).slice(0,64)})).filter(item=>item.value).slice(0,20);
+  // The actual Russian menu says «Автонастройка». Keep its stable value
+  // separate from the translated label and the current site's selected row.
+  const options=rows.filter(row => !premiumQuality.test(row.textContent || '')).map(row => {
+    const value=qualityValue(menuLabel(row));
+    const label=value==='auto' ? 'Авто' : menuLabel(row).slice(0,48);
+    return {row,value,label:label + (row.getAttribute('aria-checked')==='true' ? ' · выбрано' : '')};
+  }).filter(item=>item.value).slice(0,20);
   if(!options.length)throw Error('YouTube не предложил доступных вариантов качества');
   qualityChoices=options.map(({value,label})=>({value,label}));qualityVideo=videoId();qualityRevision++;return {settings,options};
   } catch(error) {
@@ -44,19 +83,20 @@ async function setLike(command){
 }
 
 function click(selector) {
-  const button = document.querySelector(selector);
-  if (!button) throw new Error('Эта кнопка недоступна для текущего видео. Откройте ролик на ПК.');
+  const button = control(selector);
+  if (!available(button)) throw new Error('Эта кнопка недоступна для текущего видео. Откройте ролик на ПК.');
   button.click();
 }
 
 let playbackVideo=null,playbackVideoId='',playbackId='',finished=null;
+let playDenied = '';
 const completionListeners=new WeakSet();
 function observeCompletion(video){
   const id=videoId();
   if(video!==playbackVideo||id!==playbackVideoId){playbackVideo=video;playbackVideoId=id;playbackId=crypto.randomUUID();}
   if(video&&!completionListeners.has(video)&&typeof video.addEventListener==='function'){
     completionListeners.add(video);video.addEventListener('ended',()=>{
-      if(!/^[A-Za-z0-9_-]{11}$/.test(playbackVideoId)||video!==playerVideo()||video!==playbackVideo||videoId()!==playbackVideoId||isAd()||!video.ended||!Number.isFinite(video.duration)||video.duration<=0||Math.abs(video.duration-video.currentTime)>2)return;
+      if(!/^[A-Za-z0-9_-]{11}$/.test(playbackVideoId)||video!==playerVideo()||video!==playbackVideo||videoId()!==playbackVideoId||isAd()||isLive(video)||!video.ended||!Number.isFinite(video.duration)||video.duration<=0||Math.abs(video.duration-video.currentTime)>2)return;
       finished={id:crypto.randomUUID(),playbackId,videoId:playbackVideoId,duration:video.duration,position:video.currentTime};
       announce(); // Wake extension; keep completion after SPA auto-next.
     });
@@ -67,11 +107,26 @@ function state() {
   observeCompletion(video);
   if(qualityVideo!==videoId()){qualityChoices=[];qualityRequested='';qualityToken='';qualityVideo=videoId();}
   const like=likeButton(),likeSupported=Boolean(like&&!like.disabled&&['true','false'].includes(like.getAttribute('aria-pressed'))&&!isAd());
+  const captions = control('.ytp-subtitles-button');
+  const ready = Boolean(video && !video.error && video.readyState !== 0);
+  if (!video?.paused || playDenied !== playbackId) playDenied = '';
   return {
     playbackId,finished,
+    playerReady:ready,
+    canNext:available(control('.ytp-next-button')),
+    canPrevious:available(control('.ytp-prev-button')),
+    canCaption:available(captions),
+    captionsOn:captions?.getAttribute('aria-pressed') === 'true',
+    canTheater:available(control('.ytp-size-button')),
+    theaterOn:Boolean(document.querySelector('ytd-watch-flexy[theater]')),
+    canFullscreen:available(control('.ytp-fullscreen-button')),
+    fullscreenOn:Boolean(document.fullscreenElement),
+    error:video?.error ? 'Не удалось воспроизвести ролик. Проверьте сообщение YouTube на ПК.' :
+      playDenied ? explainError({name:'NotAllowedError'}) : '',
     title: document.querySelector('ytd-watch-metadata h1')?.textContent?.trim() || document.title,
-    channel: document.querySelector('ytd-channel-name a')?.textContent?.trim() || '',
-    videoId: new URL(location.href).searchParams.get('v') || '',
+    channel: document.querySelector('ytd-watch-metadata #owner ytd-channel-name a, ytd-watch-metadata #owner #text a')?.textContent?.trim() ||
+      document.querySelector('ytd-channel-name a')?.textContent?.trim() || '',
+    videoId: videoId(),
     position: video?.currentTime || 0,
     duration: Number.isFinite(video?.duration) ? video.duration : 0,
     paused: video?.paused ?? true,
@@ -80,7 +135,7 @@ function state() {
     qualitySupported:Boolean(video&&document.querySelector('.ytp-settings-button')&&!isAd()),
     qualities:qualityChoices,qualityRequested,qualityRevision,qualityToken,renderedHeight:Number(video?.videoHeight)||0,
     likeSupported,liked:likeSupported?like.getAttribute('aria-pressed')==='true':null,
-    live: Boolean(video && !Number.isFinite(video.duration) && video.duration > 0) || Boolean(document.querySelector('.ytp-live-badge:not([disabled])')),
+    live: isLive(video),
     muted: video?.muted ?? false,
     ended: video?.ended ?? false,
     adPlaying: Boolean(document.querySelector('.html5-video-player.ad-showing, .html5-video-player.ad-interrupting'))
@@ -127,7 +182,8 @@ async function search(query) {
       results.push({
         id: renderer.videoId,
         title: renderer.title?.runs?.map(run => run.text).join('') || '',
-        channel: renderer.ownerText?.runs?.map(run => run.text).join('') || '',
+        channel: renderer.ownerText?.runs?.map(run => run.text).join('') || renderer.longBylineText?.runs?.[0]?.text || '',
+        lengthText: String(renderer.lengthText?.simpleText || '').slice(0,20),
         thumbnail: 'https://i.ytimg.com/vi/' + renderer.videoId + '/mqdefault.jpg'
       });
     }
@@ -137,6 +193,7 @@ async function search(query) {
       const metadata = lockup.metadata?.lockupMetadataViewModel;
       results.push({ id: lockup.contentId, title: metadata?.title?.content || '',
         channel: metadata?.metadata?.contentMetadataViewModel?.metadataRows?.[0]?.metadataParts?.[0]?.text?.content || '',
+        lengthText: String(lockup.contentImage?.thumbnailViewModel?.overlays?.[0]?.thumbnailOverlayBadgeViewModel?.thumbnailBadges?.[0]?.thumbnailBadgeViewModel?.text || '').slice(0,20),
         thumbnail: 'https://i.ytimg.com/vi/' + lockup.contentId + '/mqdefault.jpg' });
     }
     const children = Array.isArray(node) ? node : Object.values(node);
@@ -147,7 +204,22 @@ async function search(query) {
 
 async function execute(command) {
   const video = playerVideo();
-  if (!video && ['toggle', 'seek', 'volume', 'rate', 'mute'].includes(command.action)) throw new Error('Откройте видео на ПК');
+  if (!['status','play','search'].includes(command.action)) {
+    observeCompletion(video);
+    if ((command.videoId && command.videoId !== videoId()) || (command.playbackId && command.playbackId !== playbackId))
+      throw new Error('Видео изменилось или выбрана другая вкладка. Проверьте пульт и повторите действие.');
+    if (Number.isFinite(command.expires) && command.expires < Date.now()) throw new Error('Время команды истекло. Повторите действие.');
+  }
+  if ((!video || video.readyState === 0) && ['toggle', 'seek', 'volume', 'rate', 'mute'].includes(command.action)) throw new Error('Откройте видео на ПК и дождитесь загрузки плеера');
+  if (typeof command.target === 'boolean') {
+    // Don't undo a change already made on the PC between the poll and the tap.
+    const field = {toggle:'paused',mute:'muted',theater:'theaterOn',captions:'captionsOn',
+      fullscreen:'fullscreenOn'}[command.action];
+    if (field) {
+      const current = state();
+      if (current[field] === command.target) return current;
+    }
+  }
   switch (command.action) {
     case 'quality.get': {const menu=await openQuality();menu.settings.click();qualityToken=/^[a-f0-9-]{36}$/.test(command.queryToken||'')?command.queryToken:'';break;}
     case 'quality.set': {
@@ -164,31 +236,63 @@ async function execute(command) {
       location.assign('/watch?v=' + command.id);
       break;
     case 'toggle':
-      if (video) { if (video.paused) await video.play(); else video.pause(); }
+      if (video.paused) {
+        const target = playbackId;
+        try { await video.play(); }
+        catch (error) {
+          if (error?.name === 'NotAllowedError') playDenied = target;
+          throw error;
+        }
+      } else video.pause();
+      break;
+    case 'limitAudio':
+      if (!video || !command.videoId || !command.playbackId || !Number.isFinite(command.value) ||
+          command.value < 0 || command.value > 100) break;
+      if (command.muted === true) video.muted = true;
+      if (video.volume > command.value / 100) video.volume = command.value / 100;
       break;
     case 'seek':
-      if (!Number.isFinite(video.duration)) throw Error('Перемотка сейчас недоступна');
+      if (isAd() || isLive(video) || !Number.isFinite(video.duration) || video.duration <= 0) throw Error('Перемотка сейчас недоступна');
       video.currentTime = Math.max(0, Math.min(video.duration, Number(command.value) || 0));
       break;
     case 'volume':
+      clearOpeningAudio();
       if (video) { if (Number(command.value) > 0) video.muted = false; video.volume = Math.max(0, Math.min(1, (Number(command.value) || 0) / 100)); }
       break;
     case 'rate':
       if (video) video.playbackRate = Math.max(0.25, Math.min(2, Number(command.value) || 1));
       break;
-    case 'mute': if (video) video.muted = !video.muted; else throw new Error('Откройте видео на ПК'); break;
+    case 'mute':
+      clearOpeningAudio();
+      video.muted = !video.muted;
+      break;
     case 'next': click('.ytp-next-button'); break;
     case 'previous': click('.ytp-prev-button'); break;
     case 'captions': click('.ytp-subtitles-button'); break;
-    case 'theater': click('.ytp-size-button'); break;
-    case 'fullscreen': click('.ytp-fullscreen-button'); break;
+    case 'theater': {
+      const wasWide = Boolean(document.querySelector('ytd-watch-flexy[theater]'));
+      click('.ytp-size-button');
+      // YouTube applies the attribute on a later frame. Report the new state
+      // before the next browser poll, without ever clicking the button twice.
+      for (let frame=0; frame<10 && Boolean(document.querySelector('ytd-watch-flexy[theater]'))===wasWide; frame++)
+        await new Promise(resolve => setTimeout(resolve,25));
+      break;
+    }
+    case 'fullscreen': {
+      const wasFull = Boolean(document.fullscreenElement);
+      click('.ytp-fullscreen-button');
+      await new Promise(resolve => setTimeout(resolve, 350));
+      if (Boolean(document.fullscreenElement) === wasFull)
+        throw Error('Браузер не подтвердил полноэкранный режим. Нажмите F на ПК или выберите «Театр».');
+      break;
+    }
   }
   return state();
 }
 
 // The callback form works in Firefox and Chromium service-worker extensions.
 function explainError(error) {
-  if(error?.name==='NotAllowedError')return 'Браузер запретил запуск видео. Один раз нажми Play во вкладке YouTube или разреши автопроигрывание для YouTube.';
+  if(error?.name==='NotAllowedError')return 'Браузер запретил запуск видео. Нажмите Play на ПК. Чтобы запускать другие ролики с телефона, разрешите автовоспроизведение со звуком для YouTube.';
   if(error?.name==='TimeoutError' || error?.name==='AbortError')return 'YouTube не ответил вовремя. Проверь соединение браузера и повтори поиск.';
   if(error?.name==='TypeError')return 'Не удалось получить данные YouTube. Проверь подключение на ПК.';
   return String(error?.message || error);
@@ -199,9 +303,56 @@ api.runtime.onMessage.addListener((command, sender, sendResponse) => {
   return true;
 });
 
-function announce() {
-  Promise.resolve(api.runtime.sendMessage({ type: 'pocketlink.youtubeAlive' })).catch(() => {});
+let clearOpeningAudio = () => {};
+function prepareOpeningAudio(prior) {
+  if (!prior || prior.id !== videoId() || !Number.isFinite(prior.volume) ||
+      prior.volume < 0 || prior.volume > 100 || !Number.isFinite(prior.expires) || prior.expires <= Date.now()) return;
+  // YouTube can apply its saved volume *after* loadedmetadata. Watch only
+  // this short initialization window. A click on Play can be required by
+  // Firefox and must not release the limit while the player is starting.
+  const events = ['loadedmetadata','canplay','play','playing','volumechange'];
+  const inputs = ['pointerdown','keydown','wheel'];
+  function localInput(event) {
+    if (event.target?.closest?.('.ytp-volume-area, .ytp-volume-panel, .ytp-volume-slider, .ytp-mute-button') ||
+        (event.type === 'keydown' && ['ArrowDown','ArrowUp','KeyM','AudioVolumeUp','AudioVolumeDown','AudioVolumeMute'].includes(event.code))) clear();
+  }
+  let timeout, readyTimeout, playingTimeout;
+  let corrections = 0;
+  function clear() {
+    clearTimeout(timeout);
+    clearTimeout(readyTimeout);
+    clearTimeout(playingTimeout);
+    for (const type of events) document.removeEventListener(type, apply, true);
+    for (const type of inputs) document.removeEventListener(type, localInput, true);
+    clearOpeningAudio = () => {};
+  }
+  function apply(event) {
+    if (prior.id !== videoId() || Date.now() > prior.expires) return clear();
+    const video = playerVideo();
+    if (!video || event && event.target !== video) return;
+    if ((prior.muted === true && !video.muted) || video.volume > prior.volume / 100) {
+      // Cap bursts of site initialization events without fighting a site
+      // that continuously overwrites the user's level.
+      if (++corrections > 16) return clear();
+      if (prior.muted === true && !video.muted) video.muted = true;
+      if (video.volume > prior.volume / 100) video.volume = prior.volume / 100;
+    }
+    if (video.readyState > 0 && !readyTimeout) readyTimeout = setTimeout(clear, 2800);
+    if (event?.type === 'playing' && !playingTimeout) playingTimeout = setTimeout(clear, 1100);
+  }
+  clearOpeningAudio();
+  clearOpeningAudio = clear;
+  timeout = setTimeout(clear, Math.min(12000, prior.expires - Date.now()));
+  for (const type of events) document.addEventListener(type, apply, true);
+  // A local volume adjustment or the next explicit remote command takes priority.
+  for (const type of inputs) document.addEventListener(type, localInput, {capture:true, passive:true});
+  apply();
+}
+
+function announce(start = false) {
+  Promise.resolve(api.runtime.sendMessage({type:'pocketlink.youtubeAlive', start:start===true, videoId:videoId()}))
+    .then(prior => { if (start===true && prior) prepareOpeningAudio(prior); }).catch(() => {});
 }
 // The background page polls only while there is an active connection.
-if (typeof window !== 'undefined') window.addEventListener('pageshow', announce);
-announce();
+if (typeof window !== 'undefined') window.addEventListener('pageshow', () => announce());
+announce(true);

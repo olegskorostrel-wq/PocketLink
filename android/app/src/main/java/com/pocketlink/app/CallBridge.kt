@@ -25,6 +25,8 @@ object CallBridge {
         lastNumber = ""
         val r = object : BroadcastReceiver() {
             override fun onReceive(c: Context, intent: Intent) {
+                if (receiver !== this) return
+                val access = Features.grant("calls") ?: return
                 val st = intent.getStringExtra(TelephonyManager.EXTRA_STATE) ?: return
                 // номер приходит отдельной рассылкой (только с правом READ_CALL_LOG), поэтому сравниваем и его
                 val number = intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER).orEmpty()
@@ -39,7 +41,8 @@ object CallBridge {
                 lastState = state
                 val n = lastNumber
                 Hub.work.execute {
-                    Hub.send(
+                    if (!access.active()) return@execute
+                    access.send(
                         JSONObject().put("t", "call.state").put("state", state).put("number", n)
                             .put("name", SmsBridge.contactName(n))
                     )

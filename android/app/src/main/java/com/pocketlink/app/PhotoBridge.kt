@@ -12,14 +12,14 @@ import java.io.ByteArrayOutputStream
 /** Original images and videos. IDs include media type; downloads always use the original stream. */
 object PhotoBridge {
     private val ctx get() = Hub.app
-    fun handle(t: String, m: JSONObject) {
+    fun handle(t: String, m: JSONObject, access:Features.Grant) {
         when (t) {
-            "photos.get" -> list(m.optLong("before", 0), m.optString("beforeId"), m.optInt("limit", 40).coerceIn(1, 60))
-            "photo.fetch" -> fetch(m.optString("id"))
+            "photos.get" -> list(access, m.optString("requestId").take(96), m.optLong("before", 0), m.optString("beforeId"), m.optInt("limit", 40).coerceIn(1, 60))
+            "photo.fetch" -> fetch(access, m.optString("id"))
         }
     }
     private fun mediaUri(id: Long, video: Boolean) = ContentUris.withAppendedId(if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
-    private fun list(before: Long, beforeId: String, limit: Int) {
+    private fun list(access:Features.Grant, requestId:String, before: Long, beforeId: String, limit: Int) {
         val arr = JSONArray()
         var more = false
         var error = ""
@@ -42,6 +42,7 @@ object PhotoBridge {
                 var bytes = 0
                 ctx.contentResolver.query(MediaStore.Files.getContentUri("external"), cols, conditions.joinToString(" AND "), args.toTypedArray(), "${MediaStore.MediaColumns.DATE_ADDED} DESC, ${MediaStore.MediaColumns._ID} DESC")?.use { c ->
                     while (c.moveToNext()) {
+                        if (!access.active()) return
                         if (arr.length() >= limit || bytes > 700_000) { more = true; break }
                         val id = c.getLong(0)
                         val video = c.getInt(5) == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO
@@ -59,14 +60,17 @@ object PhotoBridge {
                 }
             } else error = "Разрешите доступ к фото и видео на телефоне"
         } catch (_: Exception) { error = "Не удалось прочитать медиатеку телефона" }
-        Hub.send("photos.list", "items" to arr, "more" to more, "error" to error)
+        access.send("photos.list", "requestId" to requestId, "items" to arr, "more" to more, "error" to error)
     }
-    private fun fetch(value: String) {
+    private fun fetch(access:Features.Grant, value: String) {
         val video = value.startsWith("v")
         val id = value.removePrefix("v").removePrefix("i").toLongOrNull() ?: return
-        if (video && !Features.hasVideos() || !video && !Features.hasPhotos()) return
+        if (!Hub.can("files") || (if (video) !Features.hasVideos() else !Features.hasPhotos())) {
+            access.send("photo.error")
+            return
+        }
         val uri = mediaUri(id, video)
         // sendUri resolves original DISPLAY_NAME and size; no thumbnail conversion or generated photo_N filename.
-        Hub.sendUri(uri)
+        if (access.active() && !Hub.sendUri(uri, destination=access.fingerprint, gallery=access)) access.send("photo.error")
     }
 }

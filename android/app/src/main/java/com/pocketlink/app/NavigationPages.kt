@@ -35,6 +35,7 @@ object Destinations {
         Item("nearby","Телефон ↔ телефон","Передача рядом без интернета",R.drawable.ic_send,"files","nearby"),
         Item("transfers","Очередь передач","Прогресс и история",R.drawable.ic_download,"files"),
         Item("clipboard","Буфер обмена","Текст между устройствами",R.drawable.ic_copy,"files"),
+        Item("draft","Черновик","Отдельный текст для каждого ПК",R.drawable.ic_keyboard,"files"),
         Item("clip.send","Отправить буфер","Телефон → ПК",R.drawable.ic_upload,"quick"),
         Item("clip.get","Получить буфер","ПК → телефон",R.drawable.ic_download,"quick"),
         Item("wake","Включить ПК","Wake-on-LAN",R.drawable.ic_wake,"quick"),
@@ -51,10 +52,11 @@ object Destinations {
         Item("processes","Процессы","Список и завершение",R.drawable.ic_process,"module","apps"),
         Item("desktop","Состояние ПК","Окна, мониторы и датчики",R.drawable.ic_display,"module","desktop"),
         Item("power","Питание","Выключение и таймер",R.drawable.ic_power,"control"),
+        Item("tablet","Второй экран","Рабочий стол Windows на планшете",R.drawable.ic_second_display,"module","tablet"),
         Item("camera","Веб-камера","Телефон как камера ПК",R.drawable.ic_camera,"module","camera"),
         Item("microphone","Микрофон","Голос и Push-to-Talk",R.drawable.ic_mic,"module","microphone"),
         Item("mirror","Экран телефона","scrcpy: USB и Wi-Fi",R.drawable.ic_screen,"module","mirror"))
-    fun available(act:MainActivity)=all.filter{it.module==null||Modules.enabled(act,it.module)&&(it.module=="automation"||Hub.state!=Hub.State.ONLINE||Hub.remoteModuleEnabled(it.module))}
+    fun available(act:MainActivity)=all.filter{it.module==null||Modules.available(act,it.module)}
     fun open(act:MainActivity,id:String){
         val item=all.find{it.id==id}?:return
         if(item.module!=null&&!Modules.allow(act,item.module))return
@@ -73,16 +75,21 @@ object Destinations {
             "files"->act.openUtility(FilesPage(act))
             "transfers"->act.openUtility(FilesPage(act).apply{openTransfers()})
             "clipboard"->act.openUtility(FilesPage(act).apply{openClipboard()})
+            "draft"->{
+                val pc=Prefs.clipboardTarget(Hub.connectedId)
+                if (pc != null) act.openUtility(ClipboardEditorPage(act,pc.first,pc.second))
+                else {
+                    act.openUtility(FilesPage(act).apply{openClipboard()})
+                    Hub.toast("Для первого черновика подключите компьютер")
+                }
+            }
             "wake"->chooseWakePc(act)
             "shutdown"->online("power"){
-                AlertDialog.Builder(act).setTitle("Выключить ПК?").setMessage("Сохраните открытые документы. Выполнить выключение?")
-                    .setNegativeButton("Отмена",null).setPositiveButton("Выключить"){_,_->Hub.send("power","action" to "shutdown","delay" to 0)}.show()}
-            "lock"->online("power"){Hub.send("power","action" to "lock","delay" to 0)}
-            "clip.get"->online("clipboard"){Hub.send("clip.pc.request")}
-            "clip.send"->online("clipboard"){
-                val cm=act.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                val text=runCatching{cm.primaryClip?.getItemAt(0)?.coerceToText(act)?.toString()}.getOrNull()
-                if(text.isNullOrEmpty())Hub.toast("В буфере нет текста")else Hub.sendClipboardManually(text)}
+                PowerTarget.current()?.let { act.powerConfirmation.ask(it,"shutdown","Выключить ПК?") }
+            }
+            "lock"->online("power"){PowerTarget.current()?.send("lock")}
+            "clip.get"->online("clipboard"){Hub.requestCurrentClipboard()}
+            "clip.send"->online("clipboard"){Hub.sendCurrentClipboard()}
             else->Modules.open(act,id)
         }
         DashboardPrefs.recent(act,id)
@@ -188,7 +195,13 @@ internal fun destinationTile(
     tile.background = ripple(roundBg(T.panel, if (horizontal) 16 else 20, act, T.line, 1))
     tile.isFocusable = true
     tile.contentDescription = item.title + ", " + item.detail + if (starred) ", в избранном" else ""
-    tile.setOnClickListener { Destinations.open(act, item.id) }
+    val recipient = Hub.conn
+    val pc = Hub.connectedId
+    tile.setOnClickListener {
+        // A queued tap on an old home card must not follow a change of recipient.
+        if (item.group=="quick" && item.id != "wake" && (Hub.conn !== recipient || Hub.connectedId != pc)) return@setOnClickListener
+        if (tile.isShown) Destinations.open(act, item.id)
+    }
     tile.setOnLongClickListener {
         val selected = item.id in DashboardPrefs.favorites(act)
         val action = if (selected) "Убрать из избранного" else "В избранное"

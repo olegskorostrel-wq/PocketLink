@@ -13,6 +13,11 @@ class JoystickView(context: Context, private val changed: (Int, Int) -> Unit) : 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private var x = 0f
     private var y = 0f
+    internal fun reset() {
+        x = 0f
+        y = 0f
+        invalidate()
+    }
     override fun onDraw(canvas: Canvas) {
         val radius = minOf(width, height) * 0.43f
         paint.color = T.panel

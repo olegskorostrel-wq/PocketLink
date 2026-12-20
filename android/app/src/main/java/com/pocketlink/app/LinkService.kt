@@ -35,7 +35,7 @@ class LinkService : Service() {
         Prefs.init(this)
         Hub.init(this)
         if (intent == null || intent.getBooleanExtra(RESTORE, false)) {
-            if (Prefs.autoConnect && Prefs.lastPc()?.key != null) Hub.autoConnectIfNeeded()
+            if (Prefs.autoConnectPc() != null) Hub.autoConnectIfNeeded()
             else {
                 stopSelf(startId)
                 return START_NOT_STICKY

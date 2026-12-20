@@ -15,18 +15,20 @@ internal class ResumableDownload(
     fingerprint: String,
     private val send: (JSONObject) -> Unit,
     private val update: (Transfer) -> Unit,
+    private val availableBytes: (File) -> Long = { it.usableSpace },
     private val destination: (Context, String) -> IncomingTarget? = IncomingStorage::open
 ) : Closeable {
     private companion object {
         // Serialize final publication with reopening a partial file after a reconnect.
         val storage = Executors.newSingleThreadExecutor { Thread(it,"pl-download").apply { isDaemon=true } }
         // The PC can repeat download.begin if the final ACK was lost. Keep only opaque IDs.
-        val completed = linkedMapOf<String,String>()
+        val completed = linkedMapOf<String,Pair<String,Long>>()
         val validId = Regex("[0-9a-f]{32}")
         val validHash = Regex("[0-9a-f]{64}")
     }
 
     private val directory = File(context.filesDir, "downloads/$fingerprint").apply { mkdirs() }
+    private val receipts = DownloadReceipts(directory)
     private inner class Job(val id: String, val transfer: Transfer, val hash: String) {
         val partial = File(directory, "$id.part")
         val metadata = File(directory, "$id.json")
@@ -39,6 +41,7 @@ internal class ResumableDownload(
     private val jobs = linkedMapOf<String,Job>()
     private var closed = false
     private var scheduled = false
+    private var pruned = false
 
     @Synchronized fun message(message: JSONObject) {
         val id = message.optString("id")
@@ -83,18 +86,25 @@ internal class ResumableDownload(
         if (scheduled || closed) return
         scheduled = true
         storage.execute {
+            if (!pruned) {
+                val current = synchronized(this) { jobs.keys.toSet() }
+                runCatching { receipts.pruneAbandoned(current) }
+                pruned = true
+            }
             synchronized(this) {
                 scheduled = false
                 if (closed) return@synchronized
                 val free = 8 - jobs.values.count { it.transfer.state != "waiting" }
                 val next = jobs.values.filter { it.transfer.state == "waiting" }.take(free.coerceAtLeast(0))
                 for (job in next) {
-                    if (completed[job.partial.path] == job.hash) {
-                        end(job,"done")
+                    val result = receipts.read(job.id,job.hash,job.transfer.size)
+                        ?: if (completed[job.partial.path] == (job.hash to job.transfer.size)) "done" else null
+                    if (result != null) {
+                        end(job,result,replayed=true)
                         continue
                     }
                     try { open(job) }
-                    catch (_:Exception) { end(job,"failed","Проверьте свободное место на телефоне") }
+                    catch (_:Exception) { end(job,"failed","Не удалось начать загрузку. Проверьте память устройства и запросите файл заново.") }
                 }
             }
         }
@@ -107,6 +117,16 @@ internal class ResumableDownload(
         job.file = file
         if (old?.optString("hash") != job.hash || old.optLong("size") != t.size || file.length() > t.size)
             file.setLength(0)
+        // A single worker copies verified partials to MediaStore, one at a time.
+        // Leave room for the largest temporary copy on shared emulated storage.
+        val open = jobs.values.filter { it !== job && it.file != null }
+        val outstanding = open.sumOf { it.transfer.size - it.transfer.done }
+        val publish = if (android.os.Environment.isExternalStorageEmulated())
+            maxOf(t.size, open.maxOfOrNull { it.transfer.size } ?: 0L) else 0L
+        if (t.size - file.length() + outstanding + publish > availableBytes(directory)) {
+            end(job,"failed","На устройстве не хватает места для загрузки и проверки. Освободите место и запросите файл заново.")
+            return
+        }
         job.metadata.writeText(JSONObject().put("name",t.name).put("size",t.size).put("hash",job.hash).toString())
         file.seek(file.length())
         t.done = file.length()
@@ -129,13 +149,13 @@ internal class ResumableDownload(
             t.done += bytes.size-32
             val now = SystemClock.elapsedRealtime()
             if (now-job.lastUpdate >= 200) { job.lastUpdate=now; update(t) }
-        } catch (_:Exception) { end(job,"failed","Не удалось записать файл. Проверьте память телефона") }
+        } catch (_:Exception) { end(job,"failed","Не удалось записать файл. Проверьте память устройства и запросите файл заново.") }
     }
 
     private fun finish(job:Job) {
         val power = TransferPower.acquire()
         var success = false
-        var error = "Не удалось сохранить файл. Проверьте память телефона"
+        var error = "Не удалось сохранить файл. Проверьте память устройства и запросите файл заново."
         try {
             if (job.cancelled) return
             val t = job.transfer
@@ -165,7 +185,10 @@ internal class ResumableDownload(
                 }
                 target.finish(true)
                 success = true
-                completed[job.partial.path] = job.hash
+                // Persist only after the destination has committed. A receipt failure
+                // must never turn a published download into a failed transfer.
+                runCatching { receipts.remember(job.id,job.hash,t.size,"done") }
+                completed[job.partial.path] = job.hash to t.size
                 if (completed.size > 128) completed.remove(completed.keys.first())
             } finally { if (!success) target.finish(false) }
         } catch (_:Exception) {
@@ -177,11 +200,17 @@ internal class ResumableDownload(
         }
     }
 
-    @Synchronized private fun end(job:Job, state:String, reason:String="") {
+    @Synchronized private fun end(job:Job, state:String, reason:String="", replayed:Boolean=false) {
         if (!jobs.remove(job.id,job)) return
         job.dispose()
         // A re-offer can be cancelled while the previous connection is still saving this ID.
-        if (job.transfer.state == "waiting") storage.execute { job.discard() } else job.discard()
+        if (job.transfer.state == "waiting" || state == "cancelled") {
+            storage.execute {
+                if (!replayed && state == "cancelled")
+                    runCatching { receipts.remember(job.id,job.hash,job.transfer.size,state) }
+                job.discard()
+            }
+        } else job.discard()
         if (state == "done") job.transfer.done = job.transfer.size
         job.transfer.detail = reason
         job.transfer.state = state

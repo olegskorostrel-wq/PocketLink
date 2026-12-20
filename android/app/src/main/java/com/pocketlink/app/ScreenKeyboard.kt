@@ -12,7 +12,7 @@ import android.widget.TextView
 
 /** Only committed text goes to the same live PC. No field contents are requested from Windows. */
 internal class ScreenKeyboard(context: Context, private val allowed: () -> Boolean,
-    private val textOut: (String) -> Unit, private val keyOut: (String) -> Unit) : TextView(context) {
+    private val textOut: (String) -> Boolean, private val keyOut: (String) -> Unit) : TextView(context) {
     private var epoch = 0
     private var current: BaseInputConnection? = null
     private val manager get() = context.getSystemService(InputMethodManager::class.java)
@@ -62,16 +62,23 @@ internal class ScreenKeyboard(context: Context, private val allowed: () -> Boole
             }
             override fun setComposingText(value: CharSequence?, position: Int): Boolean {
                 if (!live()) return false
-                if (value == null || value.length > 4096) return false
+                if (value == null || value.length > Proto.MAX_TYPED_UNITS) return false
                 val result = super.setComposingText(value,position)
                 this@ScreenKeyboard.text = editable?.toString()
                 return result
             }
             override fun commitText(value: CharSequence?, position: Int): Boolean {
                 if (!live()) return false
-                clearPending()
                 val plain = value?.toString().orEmpty()
-                if (plain.isNotEmpty()) textOut(plain)
+                if (plain.length > Proto.MAX_TYPED_UNITS) {
+                    Hub.toast("До 4096 символов за раз. Большой текст можно передать через буфер.")
+                    return false
+                }
+                if (plain.isNotEmpty() && !textOut(plain)) {
+                    Hub.toast("Не удалось отправить текст. Проверьте подключение к ПК.")
+                    return false
+                }
+                clearPending()
                 return true
             }
             override fun finishComposingText(): Boolean {
@@ -101,7 +108,7 @@ internal class ScreenKeyboard(context: Context, private val allowed: () -> Boole
             override fun deleteSurroundingTextInCodePoints(before: Int, after: Int) = deleteDraftOrSend(before,after,true)
             override fun performEditorAction(actionCode: Int): Boolean {
                 if (!live()) return false
-                finishComposingText()
+                if (!finishComposingText()) return false
                 keyOut("enter")
                 return true
             }
@@ -129,13 +136,13 @@ internal class ScreenKeyboard(context: Context, private val allowed: () -> Boole
         }
         if (key != null) {
             if (key=="backspace" && !current?.editable.isNullOrEmpty()) return current?.deleteSurroundingText(1,0) == true
-            current?.finishComposingText()
+            if (current?.finishComposingText() == false) return true
             keyOut(key)
             return true
         }
         val cp = event.unicodeChar
         if (cp >= 32 && Character.isValidCodePoint(cp) && !event.isCtrlPressed && !event.isAltPressed) {
-            textOut(String(Character.toChars(cp)))
+            if (!textOut(String(Character.toChars(cp)))) Hub.toast("Не удалось отправить символ на ПК")
             return true
         }
         return super.onKeyDown(code,event)

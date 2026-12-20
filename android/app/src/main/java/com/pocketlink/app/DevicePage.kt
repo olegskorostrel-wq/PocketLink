@@ -65,8 +65,8 @@ class DevicePage(act: MainActivity, internal val destination: String = "") : Pag
         }
         if (destinationPending) root.post {
             destinations[destination]?.let { target ->
-                val bounds = android.graphics.Rect(0, 0, target.width, target.height.coerceAtMost(act.dp(160)))
-                target.requestRectangleOnScreen(bounds, true)
+                // A short rectangle only exposed the header, especially with larger text.
+                root.scrollTo(0, (target.top - act.dp(4)).coerceAtLeast(0))
                 destinationPending = false
             }
         }
@@ -110,7 +110,11 @@ class DevicePage(act: MainActivity, internal val destination: String = "") : Pag
             stateNote = muted(act, connectingNote(), 13f)
             titleCol.addView(stateNote, lp(t = 4, ctx = act))
         } else if (Hub.lastError.isNotEmpty()) titleCol.addView(tv(act, Hub.lastError, 13f, T.danger), lp(t = 2, ctx = act))
-        else titleCol.addView(muted(act, if (pcs.isEmpty()) "Сканируйте QR-код из PocketLink на компьютере." else "Выберите компьютер из списка.", 13f), lp(t = 2, ctx = act))
+        else titleCol.addView(muted(act, when {
+            Prefs.handoffPending -> "Управление перешло на другое устройство. Чтобы вернуть его, выберите сохранённый ПК."
+            pcs.isEmpty() -> "Сканируйте QR-код из PocketLink на компьютере."
+            else -> "Выберите компьютер из списка."
+        }, 13f), lp(t = 2, ctx = act))
         head.addView(titleCol, lp(0, weight = 1f))
         st.addView(head)
         val narrow = act.resources.configuration.run { screenWidthDp < 385 || fontScale > 1.15f }
@@ -227,13 +231,20 @@ class DevicePage(act: MainActivity, internal val destination: String = "") : Pag
 
         // --- что делиться ---
         val s = card(act, 12)
-        if(Modules.enabled(act,"notifications"))s.addView(switchRow(act, "Уведомления", "Показывать на ПК, отвечать и закрывать оттуда", Prefs.shareNotifs) { Prefs.shareNotifs = it; if (it && Hub.state == Hub.State.ONLINE) NotifMirror.syncAll() })
-        if(Modules.enabled(act,"communications"))s.addView(switchRow(act, "SMS", "Читать и отправлять с ПК", Prefs.shareSms) { Prefs.shareSms = it; resetFeatures() })
-        if(Modules.enabled(act,"communications"))s.addView(switchRow(act, "Звонки", "Принимать, сбрасывать и набирать с ПК", Prefs.shareCalls) { Prefs.shareCalls = it; resetFeatures() })
-        if(Modules.enabled(act,"gallery"))s.addView(switchRow(act, "Фото и видео", "Просмотр и скачивание на ПК", Prefs.sharePhotos) { Prefs.sharePhotos = it })
+        if(Modules.enabled(act,"notifications"))s.addView(switchRow(act, "Уведомления", "Показывать на ПК, отвечать и закрывать оттуда", Prefs.shareNotifs) { Prefs.shareNotifs = it; Features.sharingChanged() })
+        if(Modules.enabled(act,"communications"))s.addView(switchRow(act, "SMS", "Читать и отправлять с ПК", Prefs.shareSms) { Prefs.shareSms = it; Features.sharingChanged() })
+        if(Modules.enabled(act,"communications"))s.addView(switchRow(act, "Звонки", "Принимать, сбрасывать и набирать с ПК", Prefs.shareCalls) { Prefs.shareCalls = it; Features.sharingChanged() })
+        if(Modules.enabled(act,"gallery"))s.addView(switchRow(act, "Фото и видео", "Просмотр и скачивание на ПК", Prefs.sharePhotos) { Prefs.sharePhotos = it; Features.sharingChanged() })
         s.addView(switchRow(act, "Буфер обмена", "Слать на ПК само, пока приложение открыто", Prefs.clipAuto) { Prefs.clipAuto = it })
         s.addView(switchRow(act, "Автоподключение", "Держать связь с последним ПК в фоне и после перезагрузки", Prefs.autoConnect) { Prefs.autoConnect = it })
-        body.addView(fold("Обмен с телефоном", s, false, "Уведомления, SMS, звонки, фото, буфер"), lp(t = 8, ctx = act))
+        val sharing = buildList {
+            if (Modules.enabled(act,"notifications")) add("Уведомления")
+            if (Modules.enabled(act,"communications")) add("SMS и звонки")
+            if (Modules.enabled(act,"gallery")) add("Фото и видео")
+            add("Буфер обмена")
+            add("Автоподключение")
+        }
+        body.addView(fold("Обмен с телефоном", s, false, sharing.joinToString(" · ")), lp(t = 8, ctx = act))
 
         val controls = card(act, 12)
         controls.addView(switchRow(act, "Кнопки громкости", null, Prefs.pcVolumeKeys) { Prefs.pcVolumeKeys = it })
@@ -271,23 +282,40 @@ class DevicePage(act: MainActivity, internal val destination: String = "") : Pag
                 }.show()
         }, lp(t = 8, ctx = act))
         controls.addView(switchRow(act, "Касания управляют ПК", "Выключи для просмотра без случайных кликов", Prefs.screenControl) { Prefs.screenControl = it })
-        body.addView(fold("Пульт и экран", controls, false, "YouTube, микшер, тачпад, качество экрана"), lp(t = 8, ctx = act))
+        body.addView(fold("Пульт и экран", controls, false, "Кнопки громкости, тачпад и качество экрана"), lp(t = 8, ctx = act))
 
         // --- права ---
         val p = card(act, 12)
         if(Modules.enabled(act,"notifications")||Automation.needsNotifications())p.addView(permRow("Доступ к уведомлениям", Features.hasNotifAccess()) {
             act.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         })
-        if(Modules.enabled(act,"communications"))p.addView(permRow("SMS и контакты", Features.hasSms() && Features.granted(Manifest.permission.SEND_SMS)) {
-            act.askPerms(arrayOf(Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS, Manifest.permission.READ_CONTACTS)) { resetFeatures() }
-        })
-        if(Modules.enabled(act,"communications"))p.addView(permRow("Звонки", Features.hasCalls() && Features.granted(Manifest.permission.ANSWER_PHONE_CALLS)) {
-            act.askPerms(arrayOf(Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CALL_LOG,
-                Manifest.permission.ANSWER_PHONE_CALLS, Manifest.permission.CALL_PHONE)) { resetFeatures() }
-        })
-        if(Modules.enabled(act,"gallery"))p.addView(permRow("Фото и видео", Features.hasPhotos() && Features.hasVideos()) {
-            act.askPerms(if (Build.VERSION.SDK_INT >= 34) arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) else if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO) else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)) { render() }
-        })
+        fun permissions(title:String, required:Array<String>, limited:String?=null) {
+            val missing=required.filterNot(Features::granted)
+            p.addView(permRow(title, missing.isEmpty(), limited ?: if(missing.size < required.size) "Частичный доступ" else null) {
+                act.askPerms(missing.toTypedArray()) { resetFeatures() }
+            })
+        }
+        if(Modules.enabled(act,"communications")) {
+            permissions("SMS и контакты",arrayOf(Manifest.permission.READ_SMS,Manifest.permission.SEND_SMS,Manifest.permission.READ_CONTACTS),
+                if(Features.hasSms() && !Features.granted(Manifest.permission.SEND_SMS)) "Только чтение SMS" else null)
+            permissions("Звонки",arrayOf(Manifest.permission.READ_PHONE_STATE,Manifest.permission.READ_CALL_LOG,
+                Manifest.permission.ANSWER_PHONE_CALLS,Manifest.permission.CALL_PHONE))
+        }
+        if(Modules.enabled(act,"gallery")) {
+            val images=Build.VERSION.SDK_INT < 33 || Features.granted(Manifest.permission.READ_MEDIA_IMAGES)
+            val videos=Build.VERSION.SDK_INT < 33 || Features.granted(Manifest.permission.READ_MEDIA_VIDEO)
+            val full=if(Build.VERSION.SDK_INT>=33)images && videos else Features.hasPhotos()
+            val status=when {
+                full -> null
+                Build.VERSION.SDK_INT>=34 && Features.granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) -> "Только выбранные файлы"
+                images && !videos -> "Только фото"
+                videos && !images -> "Только видео"
+                else -> null
+            }
+            p.addView(permRow("Фото и видео", full, status) {
+                act.askPerms(if (Build.VERSION.SDK_INT >= 34) arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) else if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO) else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)) { resetFeatures() }
+            })
+        }
         if (Build.VERSION.SDK_INT >= 33) {
             p.addView(permRow("Показ уведомлений приложения", Features.granted(Manifest.permission.POST_NOTIFICATIONS)) {
                 act.askPerms(arrayOf(Manifest.permission.POST_NOTIFICATIONS)) { render() }
@@ -343,18 +371,21 @@ class DevicePage(act: MainActivity, internal val destination: String = "") : Pag
         return box
     }
 
-    private fun permRow(title: String, ok: Boolean, onClick: () -> Unit): View {
+    private fun permRow(title: String, ok: Boolean, partial:String?=null, onClick: () -> Unit): View {
         val r = hbox(act).apply { setPadding(0, act.dp(6), 0, act.dp(6)) }
-        r.addView(tv(act, title, 14f), lp(0, weight = 1f))
+        val label=vbox(act)
+        label.addView(tv(act, title, 14f))
+        if (!ok && partial!=null) label.addView(muted(act,partial,12f),lp(t=2,ctx=act))
+        r.addView(label, lp(0, weight = 1f, r=8, ctx=act))
         if (ok) r.addView(tv(act, "✓ выдано", 13f, T.ok, true))
-        else r.addView(btn(act, "Выдать", 1) { onClick() }.apply {
+        else r.addView(btn(act, if(partial==null) "Выдать" else "Изменить", 1) { onClick() }.apply {
             minHeight = act.dp(36); setPadding(act.dp(14), act.dp(4), act.dp(14), act.dp(4))
         })
         return r
     }
 
     private fun resetFeatures() {
-        if (Hub.state == Hub.State.ONLINE) { Features.stop(); Features.start() }
+        Features.sharingChanged()
         render()
     }
 

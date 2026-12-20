@@ -4,9 +4,9 @@
 
 Управляйте компьютером с Android, смотрите экран, передавайте файлы между устройствами, используйте телефон как камеру и микрофон. Дома достаточно общей сети. Для доступа через мобильный интернет можно развернуть свой сервер. Для обмена между двумя телефонами компьютер не нужен.
 
-**[Скачать APK](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.17-preview/PocketLink.apk)** · **[Скачать для Windows](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.17-preview/PocketLink-Windows.zip)** · [Все компоненты и версии](#download) · [Как подключить телефон](docs/USER-GUIDE.md#start)
+**[Скачать APK](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.25-preview/PocketLink.apk)** · **[Скачать для Windows](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.25-preview/PocketLink-Windows.zip)** · [Все компоненты и версии](#download) · [Как подключить телефон](docs/USER-GUIDE.md#start)
 
-**Новое в Android 1.16.17** · [Задержите палец у края тачпада](docs/USER-GUIDE.md#edge-motion), чтобы курсор продолжил движение. Отрывать палец и начинать новый жест больше не нужно.
+**Теперь телефон и планшет могут управлять одним ПК одновременно.** [Добавьте второе устройство](docs/USER-GUIDE.md#devices), [расширьте рабочий стол на планшет](docs/USER-GUIDE.md#tablet) или нажмите **Ctrl + Alt + M** в Windows, чтобы [открыть экран Android по USB](docs/USER-GUIDE.md#mirror).
 
 <p>
 <img src="docs/images/home.png" width="29%" alt="Главная PocketLink">
@@ -17,17 +17,17 @@
 <a id="download"></a>
 ## Скачать PocketLink
 
-Для первого подключения скачайте **два верхних файла** из раздела **Assets** в [выпуске Android 1.16.17](https://github.com/olegskorostrel-wq/PocketLink/releases/tag/v1.16.17-preview). Если уже установлена [Windows 1.14.12](https://github.com/olegskorostrel-wq/PocketLink/releases/tag/windows-v1.14.12), достаточно обновить APK. Остальные компоненты устанавливайте по необходимости.
+Для первого запуска нужны **PocketLink.apk** и **PocketLink-Windows.zip**. Оба файла есть в [одном выпуске](https://github.com/olegskorostrel-wq/PocketLink/releases/tag/v1.16.25-preview). Если PocketLink уже установлен, обновите обе части через настройки. Существующее сопряжение можно сохранить.
 
 | Скачать | Для чего нужен файл |
 | --- | --- |
-| **[Android 1.16.17 · APK](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.17-preview/PocketLink.apk)** | Android 10 и новее. Тестовый канал GitHub, код версии 48 |
-| **[Windows 1.14.12 · ZIP](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.17-preview/PocketLink-Windows.zip)** | Windows 10/11 x64. Извлеките всё и запустите `PocketLink.exe` |
-| [Firefox 1.5.1 · XPI](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.17-preview/PocketLink-Firefox.xpi) | Постоянное расширение YouTube с подписью Mozilla, Firefox 142+ |
-| [Chrome и Яндекс Браузер 1.5.1 · ZIP](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.17-preview/PocketLink-Chrome-Yandex.zip) | Распакованное расширение для Chrome 120+ и совместимых версий Яндекс Браузера |
-| [PocketLink Camera 1.1](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.17-preview/PocketLink-Camera-1.1-component.zip) | Компонент виртуальной камеры Windows 11. Сначала попробуйте установку в приложении |
-| [Свой сервер и инструкции · ZIP](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.17-preview/PocketLink-Wake-Helper-1.0.0-sources.zip) | Relay 1.3.1, Wake Helper 1.0.0, примеры служб и оба языка документации |
-| [Контрольные суммы SHA-256](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.17-preview/SHA256SUMS.txt) | Отдельная строка для каждого из шести файлов |
+| **[Android 1.16.25 · APK](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.25-preview/PocketLink.apk)** | Android 10 и новее. Тестовый канал GitHub, код версии 56 |
+| **[Windows 1.14.23 · ZIP](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.25-preview/PocketLink-Windows.zip)** | Windows 10 (2004+) / 11 x64. Извлеките всё и запустите `PocketLink.exe` |
+| [Firefox 1.5.1 · XPI](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.25-preview/PocketLink-Firefox.xpi) | Постоянное расширение YouTube с подписью Mozilla, Firefox 142+ |
+| [Chrome и Яндекс Браузер 1.5.3 · ZIP](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.25-preview/PocketLink-Chrome-Yandex.zip) | Распакованное расширение для Chrome 120+ и совместимых версий Яндекс Браузера |
+| [PocketLink Camera 1.1](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.25-preview/PocketLink-Camera-1.1-component.zip) | Компонент виртуальной камеры Windows 11. Сначала попробуйте установку в приложении |
+| [Свой сервер и инструкции · ZIP](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.25-preview/PocketLink-Wake-Helper-1.0.0-sources.zip) | Relay 1.3.1, Wake Helper 1.0.0, примеры служб и оба языка документации |
+| [Контрольные суммы SHA-256](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.25-preview/SHA256SUMS.txt) | Отдельная строка для каждого из шести файлов |
 
 Для проверки загрузки в PowerShell откройте папку с файлом. Подставьте имя скачанного файла и сравните результат с одноимённой строкой списка и хешем актива GitHub.
 
@@ -37,12 +37,12 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\PocketLink-Windows.zip
 
 Если хеш не совпал, остановитесь. При обновлении Android устанавливайте APK поверх приложения, сохраняя данные. Стандартные архивы GitHub **Source code** содержат исходники. Для запуска Windows скачайте именно **PocketLink-Windows.zip**. В публичной части проекта находятся Android, расширения и серверные инструменты. Клиент Windows распространяется в готовом виде.
 
-После распаковки архива сервера откройте **PocketLink.ru.html** или **PocketLink.en.html**. Руководства с иллюстрациями работают офлайн. Для скачивания программ, пакетов Linux и обновлений нужен интернет. Офлайн-руководства описывают версию 1.16.16. Новый жест показан в [актуальной инструкции](docs/USER-GUIDE.md#edge-motion).
+Распакуйте архив сервера и откройте **PocketLink.ru.html** или **PocketLink.en.html**. Руководства с иллюстрациями работают офлайн. Для загрузки программ и обновлений нужен интернет. Если у вас уже работают Relay 1.3.1 и Wake Helper 1.0.0, переустанавливать их не нужно.
 
 ## Первое подключение
 
 1. Подключите телефон и ПК к одной домашней сети. ПК может быть соединён с роутером кабелем. Откройте обе программы, выберите нужные функции или пропустите мастер.
-2. В Windows выберите **Устройства → Подключить телефон**. На Android нажмите карточку ПК → **Подключить новый ПК → Сканировать QR с ПК**.
+2. В Windows выберите **Устройства → Подключить устройство**. На Android нажмите карточку ПК → **Подключить новый ПК → Сканировать QR с ПК**.
 3. Проверьте имя и подтвердите запрос на ПК. Откройте пульт на Android и попробуйте переместить курсор в пустом Блокноте.
 
 [Пошаговое подключение со снимками и ручным вводом](docs/USER-GUIDE.md#start) · [Не удаётся подключиться](docs/USER-GUIDE.md#help)
@@ -53,6 +53,7 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\PocketLink-Windows.zip
 | --- | --- |
 | Сохранить второй ПК, ограничить доступ, поменять главную | [Устройства](docs/USER-GUIDE.md#devices) · [Модули и оформление](docs/USER-GUIDE.md#home) |
 | Нажимать кнопки, вводить текст, смотреть экран ПК | [Пульт и экран](docs/USER-GUIDE.md#control) |
+| Расширить рабочий стол и включить фронтальную камеру | [Второй экран и видеозвонки](docs/USER-GUIDE.md#tablet) |
 | Перенести файлы или скопировать текст | [ПК и телефон](docs/USER-GUIDE.md#files) · [Два Android](docs/USER-GUIDE.md#nearby) |
 | Получать уведомления, работать с SMS или вывести экран Android | [Обмен с телефоном](docs/USER-GUIDE.md#phone) · [scrcpy](docs/USER-GUIDE.md#mirror) |
 | Выбрать телефон в Discord | [Камера, микрофон и VB-CABLE](docs/USER-GUIDE.md#av) |

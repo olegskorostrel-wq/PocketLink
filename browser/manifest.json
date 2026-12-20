@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "PocketLink YouTube",
-  "version": "1.5.1",
+  "version": "1.5.3",
   "description": "Управление YouTube с PocketLink через локальный сервер на ПК",
   "permissions": [
     "storage",
@@ -22,7 +22,7 @@
       "js": [
         "youtube.js"
       ],
-      "run_at": "document_idle"
+      "run_at": "document_start"
     }
   ],
   "options_ui": {

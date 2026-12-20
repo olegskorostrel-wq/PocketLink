@@ -16,16 +16,15 @@ object SmsBridge {
     private val ctx get() = Hub.app
     private val names = ConcurrentHashMap<String, String>()
     private var observer: ContentObserver? = null
-    @Volatile private var lastId = 0L
 
     /** Отправленные с ПК сообщения: приложение не по умолчанию не может записать их в журнал SMS, храним сами. */
-    private class Sent(val address: String, val body: String, val time: Long)
+    private class Sent(val pc: String, val address: String, val body: String, val time: Long)
     private val sent = java.util.Collections.synchronizedList(ArrayList<Sent>())
 
     private fun norm(a: String) = a.filter { it.isDigit() }.takeLast(10)
 
     fun contactName(number: String): String {
-        if (number.isEmpty()) return ""
+        if (number.isEmpty() || !Features.granted(Manifest.permission.READ_CONTACTS)) return ""
         names[number]?.let { return it }
         var name = ""
         if (Features.granted(Manifest.permission.READ_CONTACTS)) {
@@ -44,10 +43,16 @@ object SmsBridge {
 
     fun start() {
         if (observer != null) return
-        lastId = maxId()
+        val access = Features.grant("sms") ?: return
         val o = object : ContentObserver(Hub.main) {
+            private var lastId = maxId()
             override fun onChange(selfChange: Boolean) {
-                Hub.work.execute { checkNew() }
+                if (observer !== this || !access.active()) return
+                Hub.work.execute {
+                    synchronized(this) {
+                        if (access.active()) lastId = lastId?.let { checkNew(it,access) } ?: maxId()
+                    }
+                }
             }
         }
         observer = o
@@ -59,18 +64,17 @@ object SmsBridge {
         observer = null
     }
 
-    private fun maxId(): Long {
+    private fun maxId(): Long? {
         try {
-            ctx.contentResolver.query(Telephony.Sms.CONTENT_URI, arrayOf(Telephony.Sms._ID), null, null, "_id DESC LIMIT 1")?.use {
-                if (it.moveToFirst()) return it.getLong(0)
+            ctx.contentResolver.query(Telephony.Sms.CONTENT_URI, arrayOf(Telephony.Sms._ID), null, null, "_id DESC")?.use {
+                return if (it.moveToFirst()) it.getLong(0) else 0L
             }
         } catch (_: Exception) { }
-        return 0
+        return null
     }
 
-    @Synchronized
-    private fun checkNew() {
-        if (!Prefs.shareSms) return
+    private fun checkNew(previous:Long,access:Features.Grant):Long {
+        var lastId = previous
         try {
             val cols = arrayOf(Telephony.Sms._ID, Telephony.Sms.THREAD_ID, Telephony.Sms.ADDRESS, Telephony.Sms.BODY, Telephony.Sms.DATE)
             ctx.contentResolver.query(
@@ -78,31 +82,32 @@ object SmsBridge {
                 "_id > ? AND type = ?", arrayOf(lastId.toString(), Telephony.Sms.MESSAGE_TYPE_INBOX.toString()), "_id ASC"
             )?.use {
                 while (it.moveToNext()) {
+                    if (!access.active()) return lastId
                     val id = it.getLong(0)
                     if (id > lastId) lastId = id
                     val addr = it.getString(2).orEmpty()
-                    Hub.send(
+                    access.send(
                         JSONObject().put("t", "sms.new").put("tid", it.getLong(1).toString()).put("address", addr)
                             .put("name", contactName(addr)).put("body", it.getString(3).orEmpty()).put("time", it.getLong(4) / 1000)
                     )
                 }
             }
         } catch (_: Exception) { }
-        val m = maxId()
-        if (m > lastId) lastId = m
+        return lastId
     }
 
     // ---------- запросы с ПК ----------
 
-    fun handle(t: String, m: JSONObject) {
+    fun handle(t: String, m: JSONObject, access:Features.Grant) {
+        val requestId=m.optString("requestId").take(80)
         when (t) {
-            "sms.threads.get" -> threads()
-            "sms.thread.get" -> thread(m.optString("tid"), m.optInt("limit", 100).coerceIn(1, 300))
-            "sms.send" -> send(m.optString("to"), m.optString("body"))
+            "sms.threads.get" -> threads(access,requestId)
+            "sms.thread.get" -> thread(access, requestId, m.optString("tid"), m.optInt("limit", 100).coerceIn(1, 300))
+            "sms.send" -> send(access, requestId, m.optString("to"), m.optString("body"))
         }
     }
 
-    private fun threads() {
+    private fun threads(access:Features.Grant, requestId:String) {
         val arr = JSONArray()
         if (Features.hasSms()) {
             try {
@@ -127,10 +132,10 @@ object SmsBridge {
                 for ((tid, o) in seen) arr.put(o.put("unread", unread[tid] ?: 0))
             } catch (_: Exception) { }
         }
-        Hub.send("sms.threads", "threads" to arr)
+        access.send("sms.threads", "requestId" to requestId, "threads" to arr)
     }
 
-    private fun thread(tid: String, limit: Int) {
+    private fun thread(access:Features.Grant, requestId:String, tid: String, limit: Int) {
         val list = ArrayList<JSONObject>()
         var address = ""
         if (Features.hasSms() && tid.all { it.isDigit() } && tid.isNotEmpty()) {
@@ -150,7 +155,7 @@ object SmsBridge {
         if (address.isNotEmpty()) {
             val n = norm(address)
             synchronized(sent) {
-                for (s in sent) if (norm(s.address) == n && list.none { it.optBoolean("out") && it.optString("body") == s.body && Math.abs(it.optLong("time") - s.time) < 120 }) {
+                for (s in sent) if (access.fingerprint==s.pc && n.isNotEmpty() && norm(s.address) == n && list.none { it.optBoolean("out") && it.optString("body") == s.body && Math.abs(it.optLong("time") - s.time) < 120 }) {
                     list += JSONObject().put("id", -s.time).put("body", s.body).put("time", s.time).put("out", true)
                 }
             }
@@ -158,27 +163,28 @@ object SmsBridge {
         }
         val arr = JSONArray()
         list.forEach { arr.put(it) }
-        Hub.send("sms.thread", "tid" to tid, "messages" to arr)
+        access.send("sms.thread", "requestId" to requestId, "tid" to tid, "messages" to arr)
     }
 
     @Suppress("DEPRECATION")
-    private fun send(to: String, body: String) {
+    private fun send(access:Features.Grant, requestId:String, to: String, body: String) {
         val addr = to.trim()
-        if (addr.isEmpty() || body.isEmpty() || !Features.granted(Manifest.permission.SEND_SMS)) {
-            Hub.send("sms.sent", "ok" to false, "to" to to)
+        if (!access.active() || addr.isEmpty() || body.isEmpty() || !Features.granted(Manifest.permission.SEND_SMS)) {
+            access.send("sms.sent", "requestId" to requestId, "ok" to false, "to" to to)
             return
         }
         val ok = try {
             val sm: SmsManager = if (Build.VERSION.SDK_INT >= 31) ctx.getSystemService(SmsManager::class.java) else SmsManager.getDefault()
             val parts = sm.divideMessage(body)
+            if (!access.active()) return
             if (parts.size > 1) sm.sendMultipartTextMessage(addr, null, parts, null, null)
             else sm.sendTextMessage(addr, null, body, null, null)
             true
         } catch (_: Exception) { false }
         if (ok) {
-            sent += Sent(addr, body, System.currentTimeMillis() / 1000)
+            sent += Sent(access.fingerprint, addr, body, System.currentTimeMillis() / 1000)
             if (sent.size > 200) synchronized(sent) { while (sent.size > 200) sent.removeAt(0) }
         }
-        Hub.send("sms.sent", "ok" to ok, "to" to to)
+        access.send("sms.sent", "requestId" to requestId, "ok" to ok, "to" to to)
     }
 }

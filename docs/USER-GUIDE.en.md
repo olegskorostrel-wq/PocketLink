@@ -2,7 +2,7 @@
 
 [Русский](USER-GUIDE.md) · **English** · [Downloads](../README.en.md#download) · [Self-hosting](SELF-HOSTING.en.md) · [Wake-on-LAN](WAKE-ON-LAN.en.md)
 
-For Android **1.16.17**, Windows **1.14.12** and browser add-ons **1.5.1**. The app currently uses Russian labels. This guide gives the label to look for next to its English meaning. Screenshots use test devices. Your names and addresses will differ.
+For Android **1.16.25**, Windows **1.14.23**, Firefox extension **1.5.1** and Chrome or Yandex Browser extension **1.5.3**. The app uses Russian labels. Screenshots show test devices. Your names and addresses will differ.
 
 | I want to… | Go to |
 | --- | --- |
@@ -12,6 +12,7 @@ For Android **1.16.17**, Windows **1.14.12** and browser add-ons **1.5.1**. The 
 | Send files, photos or text | [Phone and PC](#files) · [Two phones without a PC](#nearby) |
 | See notifications, read or send SMS | [Phone integration](#phone) |
 | Mirror Android or use it for calls on the PC | [Phone screen](#mirror) · [Camera and microphone](#av) |
+| Extend the desktop to an Android tablet and use its camera | [Second display](#tablet) |
 | Control YouTube and turn the PC off after a video | [Browser extension](#browser) → [Power](#power) |
 | Launch apps and automate tasks | [Windows, commands and profiles](#apps) · [Scenarios and macros](#automation) |
 | Connect over mobile data | [Away from home](#away) |
@@ -22,11 +23,11 @@ For Android **1.16.17**, Windows **1.14.12** and browser add-ons **1.5.1**. The 
 
 For PC control, screen viewing and file transfers, connect both devices to the same trusted network. Ethernet on the PC and Wi-Fi on the phone work together. For Android-to-Android transfers, install the APK on both phones and [skip to nearby sharing](#nearby).
 
-1. Get [the Windows ZIP and Android APK from the same release](https://github.com/olegskorostrel-wq/PocketLink/releases/tag/v1.16.17-preview). On Windows 10/11 x64, **Extract all** into a permanent folder such as `Documents\PocketLink`. Run **PocketLink.exe** there. Keep all adjacent files together. The ZIP includes .NET. The interface needs [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
+1. Get [the Windows ZIP and Android APK from the same release](https://github.com/olegskorostrel-wq/PocketLink/releases/tag/v1.16.25-preview). On Windows 10/11 x64, **Extract all** into a permanent folder such as `Documents\PocketLink`. Run **PocketLink.exe** there. Keep all adjacent files together. The ZIP includes .NET. The interface needs [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
 2. If Windows Firewall prompts you, allow PocketLink on your trusted private network. Leave router ports closed for local use. Reopen the app from the notification area near the clock. Select the Windows features you want in the setup wizard, or skip it.
 3. On Android 10 or later, open **PocketLink.apk**. If Android asks for permission to install unknown apps, allow just the app you used to open the verified APK. You can revoke this permission afterwards. When updating, first try the PC already in your list.
 4. Tap **Настроить под себя** (Customize). Choose a preset, tap **Продолжить** (Continue), review the switches and tap **Сохранить выбор → Подключить компьютер** (Save selection → Connect computer). To reach Home without a PC, choose **Начать пользоваться** (Get started).
-5. In Windows, open **Устройства → Подключить телефон** (Devices → Connect phone). With a phone connected, look for **Подключить другой телефон** (Connect another phone). On Android, tap the PC card on **Главная** (Home) → **Подключить новый ПК → Сканировать QR с ПК** (Connect new PC → Scan QR from PC). Allow camera access while scanning. Scan the pairing code displayed by Windows.
+5. In Windows, open **Устройства → Подключить устройство** (Devices → Connect device). With a phone connected, look for **Подключить другое устройство** (Connect another device). On Android, tap the PC card on **Главная** (Home) → **Подключить новый ПК → Сканировать QR с ПК** (Connect new PC → Scan QR from PC). Allow camera access while scanning. Scan the pairing code displayed by Windows.
 6. Confirm the expected device on the PC. Without a camera, try **Найти ПК в сети** (Find a PC on the network). Manual setup needs the PC's local IPv4 address and the **full pairing code** from the Windows dialog. Reopen the pairing dialog for a new code if it expired.
 7. Check the PC name and connection type on Android. In Windows, select **Устройства → Проверить связь** (Devices → Test connection). Open a blank Notepad document and try moving the pointer from the phone.
 
@@ -43,6 +44,7 @@ For PC control, screen viewing and file transfers, connect both devices to the s
 ## 2. Multiple computers and access control
 
 - **Add a PC.** Start PocketLink on the second PC and pair it in the same way. On Home, tap the computer card and select a record under **Мои компьютеры** (My computers). Only one PC is active at a time. Check its name before sharing text or sending a power command.
+- **One PC, two Android devices.** In Windows choose **Устройства → Подключить другое устройство** (Connect another device). Scan the new QR code on the second device and confirm. Each code works once for five minutes. Both devices can control the PC on the LAN. Select a destination for outgoing files, text and requests in **Куда отправлять с ПК** without disconnecting the other device. Set permissions individually.
 - **After a network change.** Run discovery on the home network if the PC's address changed. If two records share a name or address, choose the intended record and check it against the PC. Verify a new installation with a different certificate fingerprint in person. Reject unexpected identity changes.
 - **Limit access.** In Windows, review **Настройки → Что разрешено на ПК** (Settings → Allowed on PC). Then open **Устройства → Устройства и разрешения** (Devices → Devices and permissions) and select the phone. A global denial applies to every phone. For view-only access, allow screen viewing and keep input disabled.
 - **Disconnect temporarily.** Tap **Отключить** (Disconnect). Once paired, you can turn off **Разрешить новые сопряжения** (Allow new pairings) on the PC. Use **Автоподключение** (Auto-connect) in phone settings for background reconnection. Review Android battery restrictions if you need this.
@@ -108,10 +110,27 @@ To drag a window across a large desktop, start the drag in the middle, slide you
 **Bluetooth.** Enable the module and open **Управление → Геймпад и Bluetooth → Включить Bluetooth-пульт** (Control → Gamepad and Bluetooth → Enable Bluetooth remote). Allow nearby devices, make the phone discoverable if needed and pair it with the PC in system Bluetooth settings. Tap **Выбрать сопряжённый ПК** (Choose paired PC). Gamepad buttons can be remapped. This mode needs Bluetooth HID support on both sides. Pair separately in Bluetooth settings and in PocketLink.
 
 
+<a id="tablet"></a>
+## 4.1. Use a tablet as a second display
+
+Choose **Просмотр экрана ПК** to mirror an existing monitor. Use **Второй экран** to move a window past the desktop edge. This experimental feature works over the LAN or USB and requires a dedicated virtual monitor on Windows. End-to-end testing with a physical tablet and the display driver is pending.
+
+1. [Pair the tablet](#start) and enable **Второй экран** (Second display) in both module managers. In Windows open **Инструменты → Второй экран**.
+2. If there is no virtual monitor, select **Страница драйвера** (Driver page). Install [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/tag/26.12.3) separately. Keep the physical monitor as your main display. Reserve only one unused virtual monitor. Move existing windows back to the primary screen first.
+3. Click **Проверить → Выделить для планшета** (Check → Reserve for tablet) and grant display access to the intended tablet. Enable mouse and keyboard permissions separately to allow input.
+4. On the tablet open **Модули → Второй экран**. Wi-Fi only needs a shared network. For a cable, after pairing, enable [USB debugging](#mirror), choose the tablet, click **Подготовить USB** on the PC and tap **Подключиться по USB** on the tablet.
+5. Place the tablet to the left or right. Start with 1080p at 30 fps. Tap **Расширить рабочий стол** (Extend desktop) and move a window past the selected edge. Try **Совместимость JPEG** if H.264 shows no picture.
+
+![Tablet placement, image quality and USB settings on a test device](images/second-display-setup.png)
+
+**Camera during a session.** Enable [Веб-камера](#av) on Windows 11 and Android, install the PocketLink Camera component on your PC and grant the tablet camera access. Open the three-dot panel, tap the camera button, check the PC name and select **Включить**. Choose **PocketLink Camera** in your video app. Enable the microphone separately.
+
+Drag the self-view to a corner. Tap to enlarge it. The minus button only hides the preview. The green camera button means video is still being sent. Tap it to stop video while keeping the desktop open. Move your windows back to the main monitor before ending the session.
+
 <a id="files"></a>
 ## 5. Files, photos and clipboard
 
-**Phone → PC.** On Android open **Файлы → Очередь передач** (Files → Transfer queue). Choose **Отправить файлы на ПК** (Send files to PC) or **Отправить папку на ПК** (Send folder to PC). Confirm in the system picker. Alternatively, select items in your gallery or file manager and use **Share → PocketLink**. Verify the destination. On Windows check **Передачи** (Transfers) and **Настройки → Папка для получаемых файлов** (Settings → Received files folder).
+**Phone → PC.** Open **Файлы → Передачи** (Files → Transfers). Tap **Выбрать файлы** or **Выбрать папку** to choose files or a folder. Wide screens may show **Отправить файлы на ПК**. In the gallery or file manager use **Share → PocketLink**. Choose the recipient by name. If that PC is offline, queue the file. Tap **Подключить получателя** (Connect recipient) in Transfers when ready. Files for other PCs stay queued. On the PC check **Передачи** (Transfers) and **Настройки → Папка для получаемых файлов** (Received files folder).
 
 **PC → phone.** Open **Файлы → Файлы ПК** (Files → PC files), navigate to a folder, tap the file and choose download to phone. Search covers the entries shown for that folder. Large folders show up to 2,000 entries. If an item is missing, narrow the folder or send it from Windows using **Передачи**. Completed Android downloads appear under **Downloads → PocketLink**.
 
@@ -119,7 +138,14 @@ To drag a window across a large desktop, start the drag in the middle, slide you
 
 **Phone photos.** Enable **Галерея телефона** (Phone gallery) and grant access to the photos and videos you want to share. In Windows open **Фото и видео** (Photos and videos), select items and save them to the PC. If only some items appear, check which media Android allowed. The system Share menu works for an occasional photo.
 
-**Clipboard.** Copy ordinary text and use **Файлы → Буфер обмена → Отправить буфер телефона на ПК** (Files → Clipboard → Send phone clipboard to PC). **Последнее с ПК** shows the last text received. On the PC use **Буфер → на телефон** (Clipboard → Phone). Automatic sending from Android is available in **Настройки → Обмен с телефоном → Буфер обмена** (Settings → Phone sharing → Clipboard) while the app is open. Add the PocketLink tile to Android Quick Settings to send manually. Disable automatic sharing before copying passwords or codes.
+**Clipboard.** Copy ordinary text and use **Файлы → Буфер → Отправить буфер на ПК** (Files → Clipboard → Send phone clipboard to PC). **Последнее с ПК** shows the last text received. On the PC use **Буфер → на телефон** (Clipboard → Phone). Automatic sending from Android is available in **Настройки → Обмен с телефоном → Буфер обмена** (Settings → Phone sharing → Clipboard) while the app is open. Add the PocketLink tile to Android Quick Settings to send manually. Disable automatic sharing before copying passwords or codes.
+
+**A separate draft for each PC.** Open **Файлы → Буфер → Черновик** (Files → Clipboard → Draft). You can type offline. Each saved PC has its own draft on this device. Tap **В буфер ПК** and wait for confirmation. When using **Share → PocketLink** for text in another app, check the PC name and preview before sending.
+
+<p>
+<img src="images/file-target.png" width="32%" alt="Files queued for two computers">
+<img src="images/per-pc-draft.png" width="32%" alt="Draft for the selected PC">
+</p>
 
 <a id="nearby"></a>
 ## 6. Android-to-Android transfers
@@ -148,6 +174,8 @@ Messages and notifications can appear on the PC screen. Turn those categories of
 PocketLink uses scrcpy over ADB to display Android in Windows. To view Windows on Android, use [PC screen](#control) instead.
 
 **USB.** Open **Экран телефона** (Phone screen) in Windows and check the component. Enable Developer options and **USB debugging** on Android. Connect a data cable, unlock the phone and authorize only your own PC. Click **Найти устройства** (Find devices). With a single device, use **Экран телефона и управление** (Phone screen and control). For multiple devices, select the intended serial number and mode and click **Запустить** (Start). End with **Остановить** (Stop), particularly when recording.
+
+**USB shortcut.** With the module enabled, press **Ctrl + Alt + M** even while PocketLink is in the tray. If several USB devices are connected, click a model or press its number. Repeat for a second device. Windows close independently. A new shortcut session starts without audio or recording. Change or disable the shortcut in **Настройки → Горячие клавиши → Экран Android по USB**.
 
 **Wireless, Android 11 or later.** On a trusted network enable **Wireless debugging** in Developer options. Open the pairing-code dialog. In Windows under **Экран телефона**, enter the address and port from that dialog and the code, then click **Сопрячь ADB** (Pair ADB). Now use the address and port from the main Wireless debugging screen with **Подключить по Wi-Fi** (Connect over Wi-Fi). These two ports usually differ. Check the device list and start mirroring.
 
@@ -197,10 +225,12 @@ Stop both streams on the phone at the end of the session. Check that the camera 
 
 Media keys can pause basic playback. For search, tab selection, queues and end-of-video events, install **PocketLink YouTube** in a browser on the PC running PocketLink.
 
+**Wrong video?** Check the thumbnail and title. Pin the intended tab in the extension and return to the remote. Chrome and Yandex Browser **1.5.3** prefer an active video with sound and skip playlists without a selected video. The permanent Firefox extension in this release is the signed **1.5.1** build.
+
 ### Installation
 
-- **Firefox 142 or newer.** Download [the signed PocketLink-Firefox.xpi](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.17-preview/PocketLink-Firefox.xpi). Press **Ctrl+Shift+A → gear icon → Install Add-on From File**. Pick the XPI, review permissions and confirm. This is a persistent installation. Remove any temporary copy first. Keep signature checks enabled.
-- **Chrome 120+ and compatible Yandex Browser versions.** [Download the extension ZIP](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.17-preview/PocketLink-Chrome-Yandex.zip) and extract to a permanent folder. Go to `chrome://extensions` or the extensions page in Yandex Browser. Enable Developer mode and select **Load unpacked**. Choose the folder containing `manifest.json`. Managed browsers may restrict this installation method.
+- **Firefox 142 or newer.** Download [the signed PocketLink-Firefox.xpi](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.25-preview/PocketLink-Firefox.xpi). Press **Ctrl+Shift+A → gear icon → Install Add-on From File**. Pick the XPI, review permissions and confirm. This is a persistent installation. Remove any temporary copy first. Keep signature checks enabled.
+- **Chrome 120+ and compatible Yandex Browser versions.** [Download the extension ZIP](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.25-preview/PocketLink-Chrome-Yandex.zip) and extract to a permanent folder. Go to `chrome://extensions` or the extensions page in Yandex Browser. Enable Developer mode and select **Load unpacked**. Choose the folder containing `manifest.json`. Managed browsers may restrict this installation method.
 
 ### First connection
 
@@ -252,10 +282,15 @@ Open **Таймер выключения ПК** (PC shutdown timer) and choose a
 
 Tap **Обновить состояние** (Refresh status) to confirm Windows accepted the task. An ordinary timer keeps running after the phone disconnects or PocketLink closes while the user stays signed in. It will not wake a sleeping PC. For event-based shutdown keep PocketLink running in the tray and keep the source available. Losing the source or restarting PocketLink on the PC can cancel the wait. To cancel, use **Отменить таймер** (Cancel timer), then refresh status for the same PC.
 
+If a countdown is already running, check the PC name and new interval. Choose **Заменить** (Replace) to change it or **Отмена** (Cancel) to keep the current timer.
+
+<img src="images/timer-confirmation.png" width="32%" alt="Confirmation before replacing an active shutdown timer">
+
 <a id="apps"></a>
 ## 12. Apps, windows, commands and profiles
 
 - Under **Модули → Программы** (Modules → Programs) find and tap an app to start it. In **Процессы** (Processes), check the name before ending a known program. Save work first. Forced termination can lose data.
+- Under **Все функции** (All features), open the program, process or shortcut list. Search by app name, process ID or a key combination such as `Ctrl+C`. Search treats the Russian letters е and ё as equivalent.
 - **Состояние ПК** (PC status) shows windows, displays and sensors. Temperature readings depend on hardware and permissions. External monitor brightness requires DDC/CI support.
 - Under **Окна** (Windows) select a window by its title. Open, minimize, restore or maximize it, or move it to the left or right half of the desktop. Save changes on the PC before closing it.
 - **Screenshot and recording.** Choose the monitor under **Экран ПК** (PC screen). Grant both screen and file access to this phone in Windows. Under **Состояние ПК** tap **Скриншот ПК в загрузки телефона** to receive a JPG or **Записать экран ПК · до 2 минут** to record up to two minutes. Choose **Завершить запись и получить AVI** to stop early. The video has no audio. Stay connected to the same PC until the file arrives. Close any windows containing private information first.

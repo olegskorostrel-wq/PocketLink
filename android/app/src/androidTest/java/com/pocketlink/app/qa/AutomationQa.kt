@@ -41,7 +41,7 @@ object AutomationQa {
                 ui{act.openUtility(ScenarioPage(act))};runner.waitForIdleSync();runner.uiAutomation.takeScreenshot()?.let{b->File(folder,"scenario-list.png").outputStream().use{b.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it)};b.recycle()}
             }
             test("isolated TLS host exposes only approved automation IDs"){
-                ui{Hub.connect("127.0.0.1",if(Prefs.pcByHost("127.0.0.1")?.key!=null)null else options.getString("pairing")?:error("No QA pairing"))};waitFor{Hub.state==Hub.State.ONLINE&&Hub.can("automation")&&ScenarioRules.objects(Hub.commands).any{it.optString("id")=="qa-auto"&&it.optBoolean("automationAllowed")}}
+                ui{Hub.connect("127.0.0.1",if(Prefs.pcByHost("127.0.0.1")?.key!=null)null else options.getString("pairing")?:error("No QA pairing"))};waitFor{Hub.state==Hub.State.ONLINE&&Hub.connectedId!=null&&Prefs.pcByHost("127.0.0.1")?.fingerprint==Hub.connectedId&&Hub.can("automation")&&ScenarioRules.objects(Hub.commands).any{it.optString("id")=="qa-auto"&&it.optBoolean("automationAllowed")}}
             }
             test("fresh notification hook reaches approved Windows action and suppresses duplicate/history"){
                 val r=rule().put("enabled",true);Automation.save(listOf(r));Thread.sleep(500)

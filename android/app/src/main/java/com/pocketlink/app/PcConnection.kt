@@ -39,8 +39,19 @@ class IncomingTarget(val stream: OutputStream, private val onFinish: (success: B
 /** Состояние одной передачи файла (для списка передач). */
 class Transfer(val id: String, val incoming: Boolean, val name: String, val size: Long) {
     @Volatile var done = 0L
-    var detail = ""
-    @Volatile var state = "active" // active | done | failed | unreadable
+    @Volatile var detail = ""
+    // Only the in-memory history retains this routing hint after the durable copy is removed.
+    @Volatile internal var recipient: String? = null
+    @Volatile var state = "active"
+
+    // A definite storage failure needs user action. A transient I/O failure
+    // gets three attempts per connection, then stays in the durable outbox.
+    internal fun nextUploadRetry(failures: Int): Long? {
+        if (state != "failed" || detail.isNotEmpty()) return null
+        if (failures in 1..3) return 1500L shl (failures - 1)
+        detail = "ПК не подтвердил получение. Проверьте подключение и доступ к папке загрузок на ПК."
+        return null
+    }
 }
 
 /**
@@ -50,6 +61,8 @@ class Transfer(val id: String, val incoming: Boolean, val name: String, val size
  */
 class PcConnection internal constructor(private val listener: Listener, private val relayFactory: () -> RelayTunnel) {
     constructor(listener: Listener) : this(listener, { RelayTunnel() })
+    @Volatile var viaUsb = false
+        private set
     @Volatile var viaRelay=false
         private set
 
@@ -60,6 +73,7 @@ class PcConnection internal constructor(private val listener: Listener, private 
         fun onClipboard(text: String)
         fun onJson(msg: JSONObject)
         fun onScreen(jpeg: ByteArray)
+        fun onTablet(packet: ByteArray) {}
         fun onTransfer(t: Transfer)
 
         /** Вернуть null, если файл принять нельзя. */
@@ -76,6 +90,10 @@ class PcConnection internal constructor(private val listener: Listener, private 
     @Volatile
     var isConnected = false
         private set
+
+    @Volatile private var authenticatedPc = ""
+    internal fun connectedTo(fingerprint: String) =
+        isConnected && !closed.get() && fingerprint.isNotEmpty() && authenticatedPc.equals(fingerprint, ignoreCase = true)
 
     @Volatile private var socket: Socket? = null
     @Volatile private var tunnel: RelayTunnel? = null
@@ -111,11 +129,13 @@ class PcConnection internal constructor(private val listener: Listener, private 
 
     /** mode: Proto.AUTH_PIN (secret = код) или Proto.AUTH_KEY (secret = ключ устройства). */
     fun connect(host: String, mode: Int, secret: ByteArray, deviceId: String, deviceName: String, fingerprint: String,
-                permitRelay: Boolean = true) {
+                permitRelay: Boolean = true, usb: Boolean = false) {
         if (closed.get()) return
         thread(name = "pl-connect", isDaemon = true) {
             try {
-                val relay = if(mode==Proto.AUTH_KEY)Prefs.relayFor(fingerprint)else Prefs.PcRelay()
+                // USB never accepts a pairing code or falls through to a relay.
+                if (usb && mode != Proto.AUTH_KEY) throw IOException("Pair first")
+                val relay = if (!usb && mode == Proto.AUTH_KEY) Prefs.relayFor(fingerprint) else Prefs.PcRelay()
                 val relayEnabled = relay.enabled && mode == Proto.AUTH_KEY
                 relayOnly = relayEnabled && relay.only
                 val route = connectionRoute(relayEnabled, relayOnly,
@@ -133,12 +153,14 @@ class PcConnection internal constructor(private val listener: Listener, private 
 
                 var throughRelay = route == ConnectionRoute.RELAY
                 val raw = if (throughRelay) openTunnel() else {
-                    val direct = LocalNetwork.socket(host)
+                    val direct = if (usb) Socket() else LocalNetwork.socket(host)
                     // Publish the socket before connect so a network change cancels it immediately.
                     socket = direct
                     if (closed.get()) { direct.close(); return@thread }
                     try {
-                        direct.connect(InetSocketAddress(host, Proto.TCP_PORT), if (relayEnabled) 1800 else 2500)
+                        val endpoint = if (usb) InetSocketAddress("127.0.0.1", Proto.TABLET_USB_PORT)
+                            else InetSocketAddress(host, Proto.TCP_PORT)
+                        direct.connect(endpoint, if (relayEnabled) 1800 else 2500)
                         direct
                     } catch (e: IOException) {
                         direct.close()
@@ -200,7 +222,9 @@ class PcConnection internal constructor(private val listener: Listener, private 
                 s.soTimeout = 45000 // Backup read timeout; the independent heartbeat watchdog reconnects earlier.
 
                 if (closed.get()) { s.close(); return@thread }
+                viaUsb = usb
                 viaRelay = throughRelay
+                authenticatedPc = fingerprint
                 isConnected = true
                 lastReceive = android.os.SystemClock.elapsedRealtime()
                 downloads = ResumableDownload(Hub.app, fingerprint, { message ->
@@ -220,6 +244,7 @@ class PcConnection internal constructor(private val listener: Listener, private 
                         Proto.FILE_END -> endIncoming(d)
                         0x35 -> downloads?.chunk(d)
                         Proto.SCREEN -> listener.onScreen(d)
+                        Proto.TABLET -> listener.onTablet(d)
                         Proto.MSG -> {
                             val o = try { JSONObject(String(d, Charsets.UTF_8)) } catch (_: Exception) { null }
                             if (o != null) {
@@ -408,12 +433,14 @@ class PcConnection internal constructor(private val listener: Listener, private 
         enqueue(block)
     }
 
-    private fun enqueue(block: () -> Unit) {
-        try {
+    private fun enqueue(block: () -> Unit): Boolean {
+        return try {
             control.execute {
                 try { block() } catch (e: Exception) { close("Соединение потеряно") }
             }
+            true
         } catch (_: RejectedExecutionException) {
+            false
         }
     }
 
@@ -474,10 +501,15 @@ class PcConnection internal constructor(private val listener: Listener, private 
 
     // ---------- остальное (TCP) ----------
 
-    fun button(button: Int, down: Boolean) =
+    fun button(button: Int, down: Boolean) {
         submit { writeFrame(Proto.BUTTON, byteArrayOf(button.toByte(), if (down) 1 else 0)) }
+    }
 
-    fun sendText(text: String) = submit { writeFrame(Proto.TEXT, text.toByteArray(Charsets.UTF_8)) }
+    fun sendText(text: String): Boolean {
+        if (!isConnected || text.isEmpty() || text.length > Proto.MAX_TYPED_UNITS) return false
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        return bytes.size <= Proto.MAX_FRAME - 16 && submit { writeFrame(Proto.TEXT, bytes) }
+    }
 
     fun sendMicrophone(bytes: ByteArray) {
         if(!isConnected||bytes.isEmpty()||bytes.size>9600||bytes.size%2!=0)return
@@ -505,10 +537,13 @@ class PcConnection internal constructor(private val listener: Listener, private 
         sendJson(JSONObject().put("t", "microphone.stop"))
     }
 
-    fun sendCamera(jpeg: ByteArray, orientation: Int, mirrored: Boolean) {
+    fun sendCamera(jpeg: ByteArray, orientation: Int, mirrored: Boolean, onSent: ((Int) -> Unit)? = null) {
         if (!isConnected || jpeg.size > 900000 || !cameraSending.compareAndSet(false, true)) return
         try { cameraExec.execute {
-            try { writeFrame(Proto.CAMERA, byteArrayOf(((orientation / 90) and 3).toByte(), if (mirrored) 1 else 0) + jpeg) }
+            try {
+                writeFrame(Proto.CAMERA, byteArrayOf(((orientation / 90) and 3).toByte(), if (mirrored) 1 else 0) + jpeg)
+                onSent?.invoke(jpeg.size)
+            }
             catch (error: IOException) { close(describe(error)) }
             finally { cameraSending.set(false) }
         } } catch (_: RejectedExecutionException) { cameraSending.set(false) }
@@ -516,9 +551,7 @@ class PcConnection internal constructor(private val listener: Listener, private 
 
     fun sendClipboard(text: String): Boolean {
         val bytes = text.toByteArray(Charsets.UTF_8)
-        if (bytes.size > Proto.MAX_FRAME - 16) return false
-        submit { writeFrame(Proto.CLIPBOARD, bytes) }
-        return true
+        return isConnected && bytes.size <= Proto.MAX_FRAME - 16 && submit { writeFrame(Proto.CLIPBOARD, bytes) }
     }
 
     fun requestClipboard(text: String, id: Int): Boolean {
@@ -533,16 +566,27 @@ class PcConnection internal constructor(private val listener: Listener, private 
         } catch (_: RejectedExecutionException) { false }
     }
 
+    internal fun requestSharedText(text: String, id: Int): Boolean {
+        if (!isConnected || id <= 0) return false
+        val bytes = JSONObject().put("t","share.text").put("id",id).put("text",text)
+            .toString().toByteArray(Charsets.UTF_8)
+        return bytes.size <= Proto.MAX_FRAME - 16 && submit { writeFrame(Proto.MSG, bytes) }
+    }
+
     fun sendJson(o: JSONObject) {
         val bytes = o.toString().toByteArray(Charsets.UTF_8)
         if (bytes.size > Proto.MAX_FRAME - 16) return
         submit { writeFrame(Proto.MSG, bytes) }
     }
 
-    fun cancelUpload(id: String) {
-        cancelledUploads += id
+    fun cancelUpload(id: String, notifyPeer: Boolean = true) {
+        // A file cancelled before dispatch never reaches the worker's finally block.
+        if (id in activeUploads) {
+            cancelledUploads += id
+            if (id !in activeUploads) cancelledUploads.remove(id)
+        }
         uploadReplies.remove(id)?.completeExceptionally(IOException("Cancelled"))
-        sendJson(JSONObject().put("t", "upload.cancel").put("id", id))
+        if (notifyPeer) sendJson(JSONObject().put("t", "upload.cancel").put("id", id))
     }
 
     fun cancelDownload(id: String) { downloads?.cancel(id) }
@@ -553,6 +597,15 @@ class PcConnection internal constructor(private val listener: Listener, private 
             fileExec.execute {
                 val transfer = Transfer("u$id", false, name, size)
                 val power = TransferPower.acquire()
+                fun readReply(reply: JSONObject): JSONObject {
+                    // Show only known reasons. Never render remote exception text or PC paths.
+                    transfer.detail = when (reply.optString("reason")) {
+                        "disk_full" -> "Освободите место на ПК и повторите отправку."
+                        "storage_denied" -> "На ПК нет доступа к папке загрузок. Разрешите запись или выберите другую папку."
+                        else -> ""
+                    }
+                    return reply
+                }
                 try {
                     if (closed.get() || id in cancelledUploads) throw IOException("Transfer interrupted")
                     listener.onTransfer(transfer)
@@ -560,13 +613,22 @@ class PcConnection internal constructor(private val listener: Listener, private 
                     uploadReplies[id] = offsetReply
                     writeFrame(Proto.MSG, JSONObject().put("t", "upload.begin").put("id", id).put("name", name)
                         .put("size", size).put("hash", hash).toString().toByteArray(Charsets.UTF_8))
-                    val offset = offsetReply.get(12, TimeUnit.SECONDS).optLong("offset", -1)
+                    val offset = readReply(offsetReply.get(12, TimeUnit.SECONDS)).optLong("offset", -1)
                     if (offset < 0 || offset > size) throw IOException("Transfer rejected")
                     transfer.done = offset
                     // Disk errors can arrive while chunks are still flowing.
                     val completed = CompletableFuture<JSONObject>()
                     uploadReplies[id] = completed
-                    val input = open() ?: throw IOException("Source is unavailable")
+                    fun checkReceiver() {
+                        if (completed.isDone) {
+                            readReply(completed.get())
+                            throw IOException("Receiver stopped transfer")
+                        }
+                    }
+                    val input = open() ?: run {
+                        transfer.detail = "Копия файла на устройстве недоступна. Отмените передачу и выберите файл заново."
+                        throw IOException("Source is unavailable")
+                    }
                     input.use {
                         var skip = offset
                         while (skip > 0) {
@@ -580,7 +642,7 @@ class PcConnection internal constructor(private val listener: Listener, private 
                         val limit = if (viaRelay) InternetPolicy.current.fileKiB else 0
                         var nextChunk = 0L
                         while (transfer.done < size) {
-                            if (completed.isDone) throw IOException("Receiver stopped transfer")
+                            checkReceiver()
                             if (closed.get() || id in cancelledUploads) throw IOException("Transfer interrupted")
                             val count = it.read(buffer, 32, minOf(65536L, size - transfer.done).toInt())
                             if (count <= 0) throw IOException("Source changed")
@@ -598,9 +660,12 @@ class PcConnection internal constructor(private val listener: Listener, private 
                             }
                         }
                     }
-                    if (closed.get() || id in cancelledUploads || completed.isDone) throw IOException("Transfer interrupted")
+                    if (closed.get() || id in cancelledUploads) throw IOException("Transfer interrupted")
+                    checkReceiver()
+                    transfer.state = "verifying"
+                    listener.onTransfer(transfer)
                     writeFrame(Proto.MSG, JSONObject().put("t", "upload.finish").put("id", id).toString().toByteArray(Charsets.UTF_8))
-                    if (!completed.get(120, TimeUnit.SECONDS).optBoolean("ok")) throw IOException("Checksum verification failed")
+                    if (!readReply(completed.get(120, TimeUnit.SECONDS)).optBoolean("ok")) throw IOException("Checksum verification failed")
                     transfer.state = "done"
                 } catch (_: Exception) {
                     transfer.state = if (id in cancelledUploads) "cancelled" else "failed"

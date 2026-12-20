@@ -216,7 +216,7 @@ abstract class Page(val act: MainActivity) {
 fun FrameLayout.fill(v: View) = addView(v, FrameLayout.LayoutParams(-1, -1))
 
 /** Compact navigable settings row instead of an oversized button stack. */
-fun actionRow(ctx: Context, title: String, subtitle: String, onClick: () -> Unit): View = hbox(ctx, 12).apply {
+fun actionRow(ctx: Context, title: String, subtitle: String, onClick: () -> Unit): LinearLayout = hbox(ctx, 12).apply {
     minimumHeight = ctx.dp(58)
     background = ripple(roundBg(T.panel2, 14, ctx))
     val col = vbox(ctx)
@@ -239,13 +239,33 @@ class Segmented(private val ctx: Context, names: List<String>, private val onPic
             minHeight = ctx.dp(44)
             maxLines=2
             setOnClickListener { onPick(i) }
-            view.addView(this, lp(0, weight = 1f))
+        }
+    }
+
+    init {
+        val width = ctx.dp(ctx.resources.configuration.screenWidthDp - 32)
+        val needed = items.map { it.paint.measureText(it.text.toString()) + ctx.dp(10) }
+        if (items.size == 4 && needed.sum() > width) {
+            view.orientation = LinearLayout.VERTICAL
+            items.chunked(2).forEach { pair ->
+                val row = hbox(ctx)
+                pair.forEach { row.addView(it, lp(0, weight = 1f)) }
+                view.addView(row, lp())
+            }
+        } else {
+            // Give wider labels extra space before splitting a word across two lines.
+            val share = width.toFloat() / items.size.coerceAtLeast(1)
+            val adapt = needed.any { it > share }
+            items.forEachIndexed { index, item ->
+                view.addView(item, lp(0, weight = if (adapt) needed[index] else 1f))
+            }
         }
     }
 
     fun select(sel: Int) {
         items.forEachIndexed { i, t ->
             val on = i == sel
+            t.isSelected = on
             t.setTextColor(if (on) Color.WHITE else T.muted)
             t.background = if (on) roundBg(T.primary, 11, ctx) else null
         }

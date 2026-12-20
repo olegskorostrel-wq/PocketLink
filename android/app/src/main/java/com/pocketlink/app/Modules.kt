@@ -19,6 +19,9 @@ object Modules {
         Spec("communications","SMS и звонки","Сообщения, контакты и телефонные звонки",R.drawable.ic_chat,permissions="SMS, контакты и телефон — отдельно по запросу"),
         Spec("gallery","Галерея телефона","Фото и видео телефона на ПК",R.drawable.ic_folder,permissions="Фото и видео Android"),
         Spec("screen","Экран ПК","Просмотр и управление",R.drawable.ic_display,true),
+        Spec("tablet","Второй экран","Планшет как отдельный монитор Windows",R.drawable.ic_second_display,
+            permissions="Доступ к экрану на ПК. Для ввода разрешите мышь и клавиатуру.",
+            dependencies="Windows с Virtual Display Driver. Для USB также нужны ADB и отладка по USB. Для Wi-Fi достаточно одной локальной сети."),
         Spec("youtube","YouTube","Поиск видео и пульт",R.drawable.ic_display),
         Spec("audio","Микшер","Приложения и выход звука",R.drawable.ic_device,true),
         Spec("desktop","Окна и состояние ПК","Мониторы и датчики",R.drawable.ic_display),
@@ -30,9 +33,11 @@ object Modules {
     private fun store(ctx:Context)=ctx.getSharedPreferences("modules",Context.MODE_PRIVATE)
     fun enabled(ctx:Context,id:String):Boolean {
         val spec=all.find{it.id==id}?:return false;if(spec.core)return true
-        val legacy=when(id){"profiles"->false;"apps"->store(ctx).getBoolean("enabled_tools",true);"notifications"->Prefs.shareNotifs;"communications"->Prefs.shareSms||Prefs.shareCalls;"gallery"->Prefs.sharePhotos;else->true}
+        val legacy=when(id){"profiles","tablet"->false;"apps"->store(ctx).getBoolean("enabled_tools",true);"notifications"->Prefs.shareNotifs;"communications"->Prefs.shareSms||Prefs.shareCalls;"gallery"->Prefs.sharePhotos;else->true}
         return store(ctx).getBoolean("enabled_$id",legacy)
     }
+    fun available(ctx:Context,id:String) = enabled(ctx,id) &&
+        (id=="automation" || id=="tablet" || Hub.state!=Hub.State.ONLINE || Hub.remoteModuleEnabled(id))
     fun onHome(ctx:Context,id:String)=store(ctx).getBoolean("home_$id",true)
     fun show(ctx:Context,id:String,value:Boolean){store(ctx).edit().putBoolean("home_$id",value).apply()}
     fun ordered(ctx:Context):List<Spec>{
@@ -52,23 +57,24 @@ object Modules {
             "camera"->{PhoneCameraService.stop(ctx);Hub.send("camera.stop")}
             "microphone"->PhoneMicrophoneService.stop(ctx)
             "nearby"->{NearbyTransfer.init(ctx);NearbyTransfer.stop()}
+            "tablet"->Hub.closeTabletUsb()
             "mirror"->Hub.send("mirror.stop")
         }
         if(!value)Automation.pauseDependingOn(id)
         if(id=="automation"){Automation.init(ctx);Automation.refresh()}
-        if(id in listOf("notifications","communications","gallery")){Features.refresh();PlNotificationListener.refresh(ctx)}
-        if(Hub.state==Hub.State.ONLINE)Hub.sendCapabilities()
+        if (id in listOf("notifications","communications","gallery")) Features.sharingChanged()
+        else if(Hub.state==Hub.State.ONLINE) Hub.sendCapabilities()
         Hub.emit("modules",id)
     }
     fun id(page:Page):String?=when(page){
         is ScenarioPage->"automation";is ProfilesPage->"profiles"
-        is MacroPage->"automation";is ToolsPage->page.moduleId;is DesktopPage->"desktop";is ScreenPage->null
+        is MacroPage->"automation";is ToolsPage->page.moduleId;is DesktopPage->"desktop";is TabletPage->"tablet";is ScreenPage->null
         is YouTubePage->"youtube";is MixerPage->"audio";is MirrorHelpPage->"mirror"
         is WebcamPage->"camera";is MicrophonePage->"microphone";is BluetoothPage->"bluetooth";else->null
     }
     fun allow(act:MainActivity,id:String):Boolean{
         if(enabled(act,id)){
-            if(id!="automation"&&Hub.state==Hub.State.ONLINE&&!Hub.remoteModuleEnabled(id)){
+            if(id!="automation"&&id!="tablet"&&Hub.state==Hub.State.ONLINE&&!Hub.remoteModuleEnabled(id)){
                 AlertDialog.Builder(act).setTitle("Модуль недоступен на этом ПК").setMessage("В PocketLink на компьютере откройте «Модули» или разрешения этого телефона. Настройки на телефоне сохранены.").setPositiveButton("Понятно",null).show();return false
             }
             return true
@@ -80,6 +86,7 @@ object Modules {
         if(!allow(act,id))return
         if(id=="nearby"){act.startActivity(android.content.Intent(act,NearbyActivity::class.java));return}
         val page=when(id){"profiles"->ProfilesPage(act);"automation"->ScenarioPage(act);"remote"->RemotePage(act);"tools"->ToolsPage(act);"apps"->ToolsPage(act).apply{openSection(1)};"screen"->ScreenPage(act);"youtube"->YouTubePage(act)
+            "tablet"->TabletPage(act)
             "audio"->MixerPage(act);"desktop"->DesktopPage(act);"mirror"->MirrorHelpPage(act);"camera"->WebcamPage(act)
             "microphone"->MicrophonePage(act);"bluetooth"->BluetoothPage(act);"notifications","communications","gallery"->DevicePage(act,"Обмен с телефоном");else->return}
         act.openUtility(page)

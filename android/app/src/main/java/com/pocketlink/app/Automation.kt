@@ -52,7 +52,7 @@ internal object Automation {
         if(!Hub.can("automation")||!Hub.supportsWindowsEvents){windowsSubscription=null;return}
         val pc=Hub.connectedId?:return
         val events=if(active()&&Hub.can("automation"))rules().filter{it.optBoolean("enabled")}.flatMap{ScenarioRules.objects(it.getJSONArray("when"))}
-            .filter{it.optString("type") in ScenarioRules.windowsEvents&&it.optString("pc")==pc&&(!it.optString("type").startsWith("pc.program.")||Modules.enabled(context,"apps")&&Hub.can("processes"))}
+            .filter{it.optString("type") in ScenarioRules.windowsEvents&&it.optString("pc")==pc&&(!it.optString("type").startsWith("pc.program.")||Modules.available(context,"apps")&&Hub.can("processes"))}
             .map{JSONObject().put("type",it.getString("type")).put("process",it.optString("process"))}.distinctBy{it.toString()}.take(320)else emptyList()
         val payload=JSONArray(events);val signature=pc+payload.toString()
         if(events.isEmpty()&&windowsSubscription==null||signature==windowsSubscription)return
@@ -80,20 +80,43 @@ internal object Automation {
         store().edit().putString("history",JSONArray((listOf(item)+history()).take(100)).toString()).apply();Hub.emit("scenarios")
     }
     fun active()=::context.isInitialized&&Modules.enabled(context,"automation")&&rules().any{it.optBoolean("enabled")}
-    fun dependencies(rule:JSONObject):Set<String> = listOf("then","else").flatMap{ScenarioRules.objects(rule.optJSONArray(it)?:JSONArray())}
-        .filter{it.optString("type")=="module"}.map{it.optString("id")}.toSet()+
-        (if(ScenarioRules.objects(rule.optJSONArray("when")?:JSONArray()).any{it.optString("type")=="call"})setOf("communications")else emptySet())+
-        (if(ScenarioRules.objects(rule.optJSONArray("when")?:JSONArray()).any{it.optString("type").startsWith("pc.program.")})setOf("apps")else emptySet())+
-        (if(listOf("then","else").flatMap{ScenarioRules.objects(rule.optJSONArray(it)?:JSONArray())}.any{it.optString("type")=="pc.profile"})setOf("profiles")else emptySet())+
-        (if(listOf("then","else").flatMap{ScenarioRules.objects(rule.optJSONArray(it)?:JSONArray())}.any{it.optString("type")=="pc.profile"&&it.optBoolean("requiresApps")})setOf("apps")else emptySet())
+    fun commandNeedsApps(command:JSONObject) = command.optString("type") in listOf("file","shell","sequence")
+    private fun needsApps(action:JSONObject):Boolean {
+        if (action.optString("type") == "pc.action" && action.optString("pc") == Hub.connectedId) {
+            ScenarioRules.objects(Hub.commands).find { it.optString("id") == action.optString("id") }
+                ?.let { return commandNeedsApps(it) }
+        }
+        return action.optBoolean("requiresApps")
+    }
+
+    fun dependencies(rule:JSONObject):Set<String> = buildSet {
+        for (trigger in ScenarioRules.objects(rule.optJSONArray("when") ?: JSONArray())) {
+            val type=trigger.optString("type")
+            if (type=="call") add("communications")
+            if (type.startsWith("pc.program.")) add("apps")
+        }
+        for (branch in listOf("then","else")) for (a in ScenarioRules.objects(rule.optJSONArray(branch) ?: JSONArray())) {
+            when(a.optString("type")) {
+                "module" -> add(a.optString("id"))
+                "pc.profile" -> { add("profiles"); if(needsApps(a)) add("apps") }
+                "pc.action" -> if(needsApps(a)) add("apps")
+            }
+        }
+    }
     fun dependentNames(id:String)=if(!::context.isInitialized)emptyList()else rules().filter{it.optBoolean("enabled")&&id in dependencies(it)}.map{it.optString("name")}
     private fun pauseForWindowsModule(module:String){
         if(module !in listOf("automation","apps","profiles")||!::context.isInitialized)return
         val pc=Hub.connectedId?:return;val rules=rules();var changed=false
         rules.filter{it.optBoolean("enabled")}.forEach{rule->
             val uses=listOf("then","else").flatMap{ScenarioRules.objects(rule.optJSONArray(it)?:JSONArray())}.any{a->
-                a.optString("pc")==pc&&(a.optString("type")=="pc.profile"&&(module in listOf("automation","profiles")||module=="apps"&&a.optBoolean("requiresApps"))||a.optString("type")=="pc.audio"&&module=="automation"||a.optString("type")=="pc.action"&&(module=="automation"||ScenarioRules.objects(Hub.commands).any{c->c.optString("id")==a.optString("id")&&c.optString("type") in listOf("file","shell","sequence")}))}
-            val source=ScenarioRules.objects(rule.getJSONArray("when")).any{it.optString("pc")==pc&&it.optString("type") in ScenarioRules.windowsEvents&&(module=="automation"||it.optString("type").startsWith("pc.program."))}
+                a.optString("pc")==pc && when (a.optString("type")) {
+                    "pc.profile" -> module=="automation" || module=="profiles" || module=="apps" && needsApps(a)
+                    "pc.action" -> module=="automation" || module=="apps" && needsApps(a)
+                    "pc.audio" -> module=="automation"
+                    else -> false
+                }
+            }
+            val source=ScenarioRules.objects(rule.getJSONArray("when")).any{it.optString("pc")==pc&&it.optString("type") in ScenarioRules.windowsEvents&&(module=="automation"||module=="apps"&&it.optString("type").startsWith("pc.program."))}
             if(uses||source){rule.put("enabled",false).put("pausedBy","windows.$module");log(rule.optString("name"),"Приостановлен: модуль $module выключен на ПК",false);changed=true}
         };if(changed)save(rules)
     }
@@ -217,6 +240,7 @@ internal object Automation {
                     "delay"->{var left=a.getLong("ms");while(left>0){check(epoch==generation);val part=minOf(500,left);Thread.sleep(part);left-=part}}
                     "pc.action"->{check(Hub.state==Hub.State.ONLINE&&Hub.can("automation")){"Нет подключения или разрешения сценариев на ПК"}
                         check(a.optString("pc")==Hub.connectedId){"Подключён другой компьютер. Заново выберите действие для нужного ПК"}
+                        check(!needsApps(a) || Modules.available(context,"apps")){"Действию нужен модуль программ и процессов"}
                         val approved=ScenarioRules.objects(Hub.commands).any{it.optString("id")==a.getString("id")&&it.optBoolean("automationAllowed")&&!it.optBoolean("confirm")};check(approved){"Действие не разрешено для автоматизации на ПК"}
                         val requestId=UUID.randomUUID().toString();val reply=CompletableFuture<JSONObject>();replies[requestId]=reply
                         try{Hub.send("automation.run","actionId" to a.getString("id"),"requestId" to requestId,"timestamp" to System.currentTimeMillis());val result=reply.get(15,TimeUnit.SECONDS);check(result.optBoolean("ok")){result.optString("message","Ошибка действия ПК")}}finally{replies.remove(requestId)}}

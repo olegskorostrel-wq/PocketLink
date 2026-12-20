@@ -39,6 +39,7 @@ class ModulesPage(act:MainActivity):Page(act){
     }
     private fun clear(id:String){
         Modules.setEnabled(act,id,false)
+        if(id=="tablet")act.getSharedPreferences("second-display",Context.MODE_PRIVATE).edit().clear().apply()
         if(id=="automation"){Automation.save(emptyList());ScenarioSchedule.cancel(act);listOf("scenarios-v1","macros","scenario-draft","scenario-alarm-v1").forEach{act.getSharedPreferences(it,Context.MODE_PRIVATE).edit().clear().apply()}}
         val prefs=act.getSharedPreferences("pocketlink",Context.MODE_PRIVATE);val edit=prefs.edit()
         val keys=when(id){"camera"->setOf("camera_quality","camera_facing");"bluetooth"->prefs.all.keys.filter{it.startsWith("gamepad_button_")}.toSet();"notifications"->setOf("share_notifs");"communications"->setOf("share_sms","share_calls");"gallery"->setOf("share_photos");else->emptySet()}

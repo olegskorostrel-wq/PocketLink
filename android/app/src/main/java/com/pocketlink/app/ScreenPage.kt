@@ -207,11 +207,7 @@ class ScreenPage(act: MainActivity) : Page(act) {
     private fun canType() = shown && running && fresh() && Hub.state == Hub.State.ONLINE &&
         target != null && Hub.conn === target && Prefs.screenControl && Hub.can("screen") && Hub.can("keyboard")
 
-    private fun sendText(value: String) {
-        if (!canType()) return
-        if (value.length > 4096) { Hub.toast("До 4096 символов за раз"); return }
-        target?.sendText(value)
-    }
+    private fun sendText(value: String) = canType() && target?.sendText(value) == true
 
     private fun sendKey(key: String) {
         if (canType()) Hub.send("key","k" to key,"m" to org.json.JSONArray())

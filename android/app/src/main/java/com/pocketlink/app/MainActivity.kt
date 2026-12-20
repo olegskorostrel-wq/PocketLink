@@ -28,6 +28,7 @@ class MainActivity : ComponentActivity(), Hub.Observer {
     private lateinit var pages: List<Page>
     private lateinit var content: FrameLayout
     private val pointerNotice = PointerNotice(this)
+    internal val powerConfirmation = PowerConfirmation(this)
     internal fun pointerProblem(reason: String) =
         pointerNotice.show((utility as? ScreenPage)?.noticeContainer ?: content, reason)
     internal fun pointerRecovered(reason: String) = pointerNotice.clear(reason)
@@ -56,20 +57,22 @@ class MainActivity : ComponentActivity(), Hub.Observer {
     private lateinit var updateBanner:UpdateBanner
     private var updateScreenImmersive=false
     private var keyboardOpen = false
-    fun updateNoticeAllowed() = !updateScreenImmersive && utility !is UpdatesPage
+    private var imeVisible = false
+    fun updateNoticeAllowed() = !updateScreenImmersive && !imeVisible && utility !is UpdatesPage && utility !is SetupPage
     private var utilityOrigin = 4
     private var lastOrientation = 0
     private var lastFontScale = 0f
-    private val capturedVolumeKeys = mutableSetOf<Int>()
+    private val capturedVolumeKeys = mutableMapOf<Int, PcConnection?>()
     private var lastVolumeCommandAt = Long.MIN_VALUE / 2
 
     private val clipboard by lazy { getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager }
     private var lastSentClip: String? = null
-    private val pendingUris = mutableListOf<Uri>()
-    private val pendingTexts = mutableListOf<String>()
-    private var pendingTextPc: String? = null
+    private val fileShares by lazy { androidx.lifecycle.ViewModelProvider(this)[PendingFileShares::class.java] }
+    private val textShare by lazy { TextSharePrompt(this) }
+    private var canShowShares = false
+    private var feedback: Toast? = null
+    internal fun clearFeedback() { feedback?.cancel(); feedback = null }
     private var pickerPc: String? = null
-    private var chooseShareRecipient = false
     private var shareDialog: android.app.AlertDialog? = null
     private var permCallback: (() -> Unit)? = null
 
@@ -113,8 +116,12 @@ class MainActivity : ComponentActivity(), Hub.Observer {
             if (!Hub.sendUri(uri, destination = target)) break
             accepted++
         }
+        showQueuedFiles(accepted, uris.size)
+    }
+
+    private fun showQueuedFiles(accepted: Int, requested: Int) {
         if (accepted > 0) showTransfers()
-        if (accepted in 1 until uris.size) Hub.toast("Принято на подготовку: $accepted из ${uris.size}. Остальные файлы не добавлены.")
+        if (accepted in 1 until requested) Hub.toast("Принято на подготовку: $accepted из $requested. Остальные файлы не добавлены.")
     }
 
     fun pickFiles() {
@@ -221,6 +228,11 @@ class MainActivity : ComponentActivity(), Hub.Observer {
         super.onConfigurationChanged(newConfig)
         val systemDark = (newConfig.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
         val activeScreen = utility ?: if (::pages.isInitialized) pages.getOrNull(current) else null
+        if (activeScreen is TabletPage && newConfig.fontScale == lastFontScale && !(Prefs.themeMode == "system" && systemDark != T.dark)) {
+            lastOrientation = newConfig.orientation
+            activeScreen.orientationChanged()
+            return
+        }
         if (activeScreen is ScreenPage && newConfig.fontScale == lastFontScale && !(Prefs.themeMode == "system" && systemDark != T.dark)) {
             lastOrientation = newConfig.orientation; activeScreen.orientationChanged(); return
         }
@@ -253,17 +265,18 @@ class MainActivity : ComponentActivity(), Hub.Observer {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         setContentView(buildLayout())
 
-        // при пересоздании этот intent уже обработан прежней копией
+        if (!fileShares.restore(savedInstanceState))
+            window.decorView.post { Hub.toast("Файлы не отправлены. Выберите их ещё раз.") }
+        // An existing share is already retained or restored above.
         if (savedInstanceState == null) collectShare(intent)
         else {
-            savedInstanceState.getStringArrayList("queued_uris")?.mapTo(pendingUris) { Uri.parse(it) }
             pickerPc = savedInstanceState.getString("picker_pc")
-            pendingTextPc = savedInstanceState.getString("queued_text_pc")
-            savedInstanceState.getStringArrayList("queued_texts")?.let { pendingTexts.addAll(it) }
-            chooseShareRecipient = savedInstanceState.getBoolean("choose_share_recipient", false)
+            if (savedInstanceState.getBoolean("pending_shared_text") && !textShare.hasPending)
+                window.decorView.post { Hub.toast("Текст не отправлен. Поделитесь им ещё раз.") }
         }
         onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                if ((utility as? TabletPage)?.back() == true) return
                 if ((utility as? ScreenPage)?.hideKeyboard() == true) return
                 if (((utility ?: pages.getOrNull(current)) as? FilesPage)?.goUp() == true) return
                 if (utility != null) navigateBack()
@@ -272,6 +285,7 @@ class MainActivity : ComponentActivity(), Hub.Observer {
             }
         })
         AppUpdates.schedule(this)
+        if (savedInstanceState?.getBoolean("file_clipboard") == true) (pages[2] as FilesPage).openClipboard()
         select(if (savedInstanceState != null) savedInstanceState.getInt("tab", 0).coerceIn(0, 4) else 0)
         if (intent.getBooleanExtra("open_updates", false)) { intent.removeExtra("open_updates"); openUtility(UpdatesPage(this)) }
         else if(!SetupState.complete(this)&&intent.action!=Intent.ACTION_SEND&&intent.action!=Intent.ACTION_SEND_MULTIPLE)openUtility(SetupPage(this))
@@ -283,7 +297,17 @@ class MainActivity : ComponentActivity(), Hub.Observer {
     private fun connectionPageId(page: Page): String? = when (page) {
         is DevicePage -> "settings/" + page.destination
         is RelaySettingsPage -> page.selectedId?.let { "relay/$it" }
+        is FunctionDirectoryPage -> "directory"
+        is DesktopPage -> "desktop"
+        is ClipboardEditorPage -> "clipboard/" + page.pcId
+        is FilesPage -> when {
+            page.showingClipboard -> "files/clipboard"
+            page.showingTransfers -> "files/transfers"
+            else -> null
+        }
         is YouTubePage -> "youtube"
+        is UpdatesPage -> "updates"
+        is TabletPage -> "tablet"
         is RemotePage -> "remote/" + page.section
         else -> null
     }
@@ -297,7 +321,16 @@ class MainActivity : ComponentActivity(), Hub.Observer {
                 route.startsWith("remote/") && Modules.enabled(this,"remote") && Hub.remoteModuleEnabled("remote") ->
                     route.substringAfter('/').toIntOrNull()?.takeIf { it in 0..2 }
                         ?.let { section -> RemotePage(this).apply { openSection(section) } }
-                route == "youtube" && Modules.enabled(this,"youtube") && Hub.remoteModuleEnabled("youtube") -> YouTubePage(this)
+                route == "directory" -> FunctionDirectoryPage(this)
+                route == "desktop" && Modules.available(this,"desktop") -> DesktopPage(this)
+                route == "files/clipboard" -> FilesPage(this).apply { openClipboard() }
+                route == "files/transfers" -> FilesPage(this).apply { openTransfers() }
+                route.startsWith("clipboard/") -> Prefs.clipboardTarget(route.substringAfter('/'))
+                    ?.let { ClipboardEditorPage(this, it.first, it.second) }
+                route == "tablet" && Modules.enabled(this,"tablet") -> TabletPage(this)
+                route == "youtube" && Modules.available(this,"youtube") -> YouTubePage(this)
+                // Never restore permission to start a download or open an installer.
+                route == "updates" -> UpdatesPage(this)
                 else -> null
             }
         }
@@ -310,16 +343,15 @@ class MainActivity : ComponentActivity(), Hub.Observer {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putInt("tab", if (current < 0) utilityOrigin else current)
+        outState.putBoolean("file_clipboard", (pages[2] as FilesPage).showingClipboard)
         utility?.let { page ->
             val trail = (utilityHistory.toList() + page).map(::connectionPageId)
             val safe = trail.drop(trail.indexOfLast { it == null } + 1).filterNotNull()
             if (safe.isNotEmpty()) outState.putStringArrayList("connection_pages", ArrayList(safe))
         }
-        outState.putStringArrayList("queued_uris", ArrayList(pendingUris.map(Uri::toString)))
+        fileShares.save(outState)
         outState.putString("picker_pc", pickerPc)
-        outState.putString("queued_text_pc", pendingTextPc)
-        outState.putStringArrayList("queued_texts", ArrayList(pendingTexts))
-        outState.putBoolean("choose_share_recipient", chooseShareRecipient)
+        if (textShare.hasPending) outState.putBoolean("pending_shared_text", true)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -336,13 +368,15 @@ class MainActivity : ComponentActivity(), Hub.Observer {
         if(Automation.needsBackground()&&!AutomationService.running)Automation.refresh()
         Hub.uiVisible = true
         Hub.foreground()
+        Features.sharingChanged()
         Hub.observe(this)
+        canShowShares = true
         flushShares()
         clipboard.addPrimaryClipChangedListener(clipListener)
         updateStatus()
-        val updatePrefs = getSharedPreferences("updates", Context.MODE_PRIVATE)
-        if (System.currentTimeMillis() - updatePrefs.getLong("checked", 0) > 24L * 60 * 60 * 1000) {
-            Hub.work.execute { runCatching { AppUpdates.check(this)?.let { AppUpdates.notify(this, it) } } }
+        if (utility !is UpdatesPage && AppUpdates.automaticDue(this)) {
+            val app = applicationContext
+            Hub.work.execute { AppUpdates.automaticCheck(app) }
         }
         pages.getOrNull(current)?.onShow()
         utility?.onShow()
@@ -350,7 +384,11 @@ class MainActivity : ComponentActivity(), Hub.Observer {
     }
 
     override fun onStop() {
+        powerConfirmation.clear()
         pointerNotice.clear()
+        canShowShares = false
+        clearFeedback()
+        textShare.hide()
         shareDialog?.dismiss(); shareDialog = null
         capturedVolumeKeys.clear()
         Hub.uiVisible = false
@@ -377,15 +415,21 @@ class MainActivity : ComponentActivity(), Hub.Observer {
             return true
         }
         if (event.action == KeyEvent.ACTION_DOWN) {
-            capturedVolumeKeys.add(key)
-            if (!Prefs.pcVolumeKeys || event.isCanceled) return true
-            when {
-                Hub.state != Hub.State.ONLINE -> if (event.repeatCount == 0) Hub.toast("Нет связи с ПК")
-                !Hub.can("audio") -> if (event.repeatCount == 0) Hub.toast("Разреши управление звуком в PocketLink на ПК")
-                event.repeatCount == 0 || event.eventTime - lastVolumeCommandAt >= 150 -> {
-                    lastVolumeCommandAt = event.eventTime
-                    Hub.send(org.json.JSONObject().put("t", "media").put("cmd", if (key == KeyEvent.KEYCODE_VOLUME_UP) "volup" else "voldown"))
-                }
+            val first = event.repeatCount == 0
+            val pc = Hub.conn
+            if (first) capturedVolumeKeys[key] = pc
+            // A held key must never resume on a different PC or after permission returns.
+            if (!Prefs.pcVolumeKeys || event.isCanceled || pc == null || pc !== capturedVolumeKeys[key] ||
+                Hub.state != Hub.State.ONLINE || !Hub.can("audio")) {
+                capturedVolumeKeys[key] = null
+                if (first && !event.isCanceled) Hub.toast(
+                    if (pc == null || Hub.state != Hub.State.ONLINE) "Нет связи с ПК"
+                    else "Разрешите управление звуком в PocketLink на ПК")
+                return true
+            }
+            if (first || event.eventTime - lastVolumeCommandAt >= 150) {
+                lastVolumeCommandAt = event.eventTime
+                pc.sendJson(org.json.JSONObject().put("t", "media").put("cmd", if (key == KeyEvent.KEYCODE_VOLUME_UP) "volup" else "voldown"))
             }
         }
         return true
@@ -395,7 +439,10 @@ class MainActivity : ComponentActivity(), Hub.Observer {
         super.onWindowFocusChanged(hasFocus)
         // Android 10+ отдаёт буфер обмена только приложению в фокусе: проверяем при возврате
         if (hasFocus) pushLocalClipboard()
-        else (utility as? RemotePage)?.cancelPointer()
+        else {
+            capturedVolumeKeys.clear()
+            (utility as? RemotePage)?.cancelPointer()
+        }
     }
 
     // ---------- интерфейс ----------
@@ -443,6 +490,12 @@ class MainActivity : ComponentActivity(), Hub.Observer {
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             val keyboard = insets.getInsets(WindowInsetsCompat.Type.ime())
             val keyboardUp = keyboard.bottom > bars.bottom
+            // A floating or fullscreen IME can be visible without reserving any bottom space.
+            val typing = keyboardUp || insets.isVisible(WindowInsetsCompat.Type.ime())
+            if (imeVisible != typing) {
+                imeVisible = typing
+                if (::updateBanner.isInitialized) updateBanner.refresh()
+            }
             if (keyboardOpen != keyboardUp) {
                 keyboardOpen = keyboardUp
                 updateChromeVisibility()
@@ -566,7 +619,7 @@ class MainActivity : ComponentActivity(), Hub.Observer {
     // A shortcut can open the same screen as a tab. Keep the true origin for Back.
     private fun activeTab() = when {
         current >= 0 -> current
-        utility is FilesPage && 2 in navTargets -> 2
+        (utility is FilesPage || utility is ClipboardEditorPage) && 2 in navTargets -> 2
         else -> utilityOrigin
     }
 
@@ -595,7 +648,7 @@ class MainActivity : ComponentActivity(), Hub.Observer {
         if (pages[i] !is ScreenPage) setScreenImmersive(false)
     }
 
-    fun showCommands() = openUtility(ToolsPage(this))
+    fun showCommands() = if (utility is ShortcutCatalogPage) navigateBack() else openUtility(ToolsPage(this))
     fun showSettings() = openUtility(DevicePage(this))
     fun showDevices() {
         if ((utility as? DevicePage)?.showsDevices == true) {
@@ -605,7 +658,15 @@ class MainActivity : ComponentActivity(), Hub.Observer {
         openUtility(DevicePage(this, "Устройства"))
     }
     fun navigateBack(){
-        if(utilityHistory.isEmpty()){select(utilityOrigin.coerceIn(0,4));return}
+        while (utilityHistory.isNotEmpty()) {
+            val module = Modules.id(utilityHistory.peekLast()) ?: break
+            if (Modules.available(this,module)) break
+            utilityHistory.removeLast()
+        }
+        if(utilityHistory.isEmpty()){
+            select(if (utilityOrigin==3 && !Modules.enabled(this,"automation")) 0 else utilityOrigin.coerceIn(0,4))
+            return
+        }
         utility?.let{it.onHide();content.removeView(it.root)}
         val previous=utilityHistory.removeLast();utility=previous
         content.addView(previous.root,FrameLayout.LayoutParams(-1,-1));previous.onShow();updateFunctionSettings()
@@ -617,7 +678,11 @@ class MainActivity : ComponentActivity(), Hub.Observer {
         if (current >= 0) utilityOrigin = current
         pages.getOrNull(current)?.let { it.onHide(); it.root.visibility = View.GONE }
         utility?.let { it.onHide(); content.removeView(it.root) }
-        utility?.let{utilityHistory.addLast(it);while(utilityHistory.size>12)utilityHistory.removeFirst()}
+        utility?.let {
+            // Moving to the newly selected PC replaces the old editor, so Back still leads to the clipboard.
+            if (it !is ClipboardEditorPage || page !is ClipboardEditorPage) utilityHistory.addLast(it)
+            while (utilityHistory.size>12) utilityHistory.removeFirst()
+        }
         utility = page
         current = -1
         content.addView(page.root, FrameLayout.LayoutParams(-1, -1))
@@ -628,6 +693,7 @@ class MainActivity : ComponentActivity(), Hub.Observer {
     }
 
     private fun updateFunctionSettings() {
+        powerConfirmation.clear()
         pointerNotice.clear()
         topBar.requestLayout()
         paintNavigation(activeTab())
@@ -638,7 +704,8 @@ class MainActivity : ComponentActivity(), Hub.Observer {
     private fun shortPanel() = resources.configuration.let {
         when (utility) {
             is ScreenPage -> it.screenHeightDp < 420
-            is RemotePage -> it.screenHeightDp < 480 || (it.screenHeightDp <= 640 && it.fontScale >= 1.25f)
+            is RemotePage, is ClipboardEditorPage -> it.screenHeightDp < 480 || (it.screenHeightDp <= 640 && it.fontScale >= 1.25f)
+            is ToolsPage, is FunctionDirectoryPage -> it.screenHeightDp < 480
             else -> false
         }
     }
@@ -682,8 +749,14 @@ class MainActivity : ComponentActivity(), Hub.Observer {
     }
 
     override fun onHub(ev: String, data: Any?) {
+        if (ev == "state" || ev == "config") powerConfirmation.reconcile()
+        if (ev == "json" && data is org.json.JSONObject && data.optString("t") == "denied" &&
+            data.optString("what") == "power") powerConfirmation.clear()
         when (ev) {
-            "toast" -> Toast.makeText(this, data as? String ?: "", Toast.LENGTH_SHORT).show()
+            "toast" -> {
+                clearFeedback()
+                feedback = Toast.makeText(this, data as? String ?: "", Toast.LENGTH_SHORT).apply { show() }
+            }
             "json" -> {
                 val msg = data as? org.json.JSONObject
                 if (msg != null && msg.optString("t") == "denied" && msg.optString("what") == "mouse" &&
@@ -696,12 +769,14 @@ class MainActivity : ComponentActivity(), Hub.Observer {
             "state" -> {
                 pointerNotice.clear()
                 updateStatus()
-                if (Hub.state == Hub.State.ONLINE) { flushShares(); pushLocalClipboard() }
+                if (Hub.state == Hub.State.ONLINE || textShare.hasPending) flushShares()
+                if (Hub.state == Hub.State.ONLINE) pushLocalClipboard()
             }
             "config" -> {
+                if (textShare.hasPending) flushShares()
                 updateStatus()
                 val module=utility?.let{Modules.id(it)}
-                if(module!=null&&module!="automation"&&!Hub.remoteModuleEnabled(module))select(0)
+                if(module!=null&&module!="automation"&&module!="tablet"&&!Hub.remoteModuleEnabled(module))select(0)
                 else (utility?:pages.getOrNull(current)).let{if(it is ControlPage||it is ModuleHubPage||it is ScenarioHubPage)it.onShow()}
             }
             "modules" -> {
@@ -710,6 +785,8 @@ class MainActivity : ComponentActivity(), Hub.Observer {
                 else (utility?:pages.getOrNull(current))?.onShow()
             }
         }
+        if ((ev == "state" || ev == "config") && (Hub.state != Hub.State.ONLINE || !Hub.can("audio")))
+            capturedVolumeKeys.keys.toList().forEach { capturedVolumeKeys[it] = null }
         for (p in pages) p.onHub(ev, data)
         utility?.onHub(ev, data)
     }
@@ -718,40 +795,24 @@ class MainActivity : ComponentActivity(), Hub.Observer {
 
     private fun pushLocalClipboard() {
         if (!Prefs.clipAuto || Hub.state != Hub.State.ONLINE) return
-        val text = try {
-            clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()
-        } catch (_: SecurityException) { null }
-        if (text.isNullOrEmpty() || text == lastSentClip) return
-        lastSentClip = text
-        Hub.sendClipboard(text)
+        val text = Hub.readClipboard(clipboard) ?: return
+        if (text != lastSentClip && Hub.sendClipboard(text)) lastSentClip = text
     }
 
     // ---------- «Поделиться» ----------
 
     private fun collectShare(i: Intent?) {
         i ?: return
-        if (when (i.action) {
-            Intent.ACTION_SEND -> streamOf(i) != null
-            Intent.ACTION_SEND_MULTIPLE -> streamsOf(i).isNotEmpty()
-            else -> false
-        }) chooseShareRecipient = true
         when (i.action) {
             Intent.ACTION_SEND -> {
-                streamOf(i)?.let { pendingUris += it }
-                if (streamOf(i) == null) i.getStringExtra(Intent.EXTRA_TEXT)?.let { text ->
-                    val target = Hub.shareDestination()
-                    if (target == null) Hub.toast("Сначала подключите ПК, затем поделитесь текстом ещё раз")
-                    else {
-                        if (pendingTexts.isNotEmpty() && target != pendingTextPc) {
-                            pendingTexts.clear()
-                            Hub.toast("Получатель изменился. Предыдущий текст не отправлен.")
-                        }
-                        pendingTextPc = target
-                        pendingTexts += text
-                    }
+                val stream = streamOf(i)
+                if (stream != null) fileShares.add(listOf(stream))
+                else i.getCharSequenceExtra(Intent.EXTRA_TEXT)?.let { text ->
+                    textShare.add(text.toString())
+                    i.removeExtra(Intent.EXTRA_TEXT)
                 }
             }
-            Intent.ACTION_SEND_MULTIPLE -> pendingUris += streamsOf(i)
+            Intent.ACTION_SEND_MULTIPLE -> fileShares.add(streamsOf(i))
         }
         // intent разобран: убираем, чтобы не отправить повторно при пересоздании
         i.action = null
@@ -766,40 +827,46 @@ class MainActivity : ComponentActivity(), Hub.Observer {
         (if (Build.VERSION.SDK_INT >= 33) i.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
         else i.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)) ?: emptyList()
 
-    private fun flushShares() {
-        if (chooseShareRecipient && pendingUris.isNotEmpty()) {
+    private fun shareTitle(count: Int): String {
+        if (count == 1) return "Куда передать файл?"
+        val noun = when {
+            count % 100 in 11..14 -> "файлов"
+            count % 10 == 1 -> "файл"
+            count % 10 in 2..4 -> "файла"
+            else -> "файлов"
+        }
+        return "Куда передать $count\u00a0$noun?"
+    }
+
+    internal fun flushShares() {
+        if (!canShowShares) return
+        val uris = fileShares.current
+        if (uris != null) {
+            textShare.hide()
             if (shareDialog?.isShowing == true) return
-            shareDialog = android.app.AlertDialog.Builder(this).setTitle("Куда передать файлы?")
-                .setItems(arrayOf("На компьютер", "На телефон рядом")) { _, which ->
-                    chooseShareRecipient = false; shareDialog = null
-                    if (which == 0) flushShares() else {
-                        val uris = ArrayList(pendingUris); pendingUris.clear()
-                        startActivity(Intent(this, NearbyActivity::class.java).putParcelableArrayListExtra("nearbyUris", uris).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+            val targets = FileShareTargets(this)
+            fun finishChoice(sender: android.content.DialogInterface): Boolean {
+                if (shareDialog !== sender || !fileShares.finish(uris)) return false
+                shareDialog = null
+                if (fileShares.hasPending || textShare.hasPending) window.decorView.post { flushShares() }
+                return true
+            }
+            shareDialog = android.app.AlertDialog.Builder(this)
+                .setTitle(shareTitle(uris.size))
+                .setAdapter(targets) { sender, which ->
+                    if (!finishChoice(sender)) return@setAdapter
+                    val choice = targets.getItem(which)
+                    when {
+                        choice.nearby -> startActivity(Intent(this, NearbyActivity::class.java)
+                            .putParcelableArrayListExtra("nearbyUris", uris).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                        choice.pc != null -> showQueuedFiles(Hub.queueSharedFiles(uris, choice.pc), uris.size)
+                        else -> showDevices()
                     }
-                }.setOnCancelListener { chooseShareRecipient = false; pendingUris.clear(); shareDialog = null }.show()
+                }
+                .setNegativeButton("Отмена") { dialog,_ -> dialog.cancel() }
+                .setOnCancelListener { finishChoice(it) }.show()
             return
         }
-        if (pendingUris.isNotEmpty()) {
-            val files = pendingUris.toList()
-            pendingUris.clear()
-            selectRecipient()?.let { queuePickedFiles(files, it) }
-        }
-        if (pendingTexts.isEmpty()) return
-        if (pendingTextPc == null || pendingTextPc != Hub.shareDestination()) {
-            pendingTexts.clear()
-            pendingTextPc = null
-            Hub.toast("Получатель изменился. Текст не отправлен.")
-            return
-        }
-        if (Hub.state != Hub.State.ONLINE) {
-            Hub.connectForShare()
-            return
-        }
-        if (Hub.connectedId != pendingTextPc) return
-        val texts = pendingTexts.toList()
-        pendingTexts.clear()
-        pendingTextPc = null
-        texts.forEach { Hub.send("share.text", "text" to it) }
-        if (texts.isNotEmpty()) Hub.toast("Текст отправлен на ПК")
+        if (textShare.hasPending) textShare.show()
     }
 }

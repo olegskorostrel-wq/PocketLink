@@ -125,7 +125,9 @@ object DashboardQa {
                     views().filterIsInstance<EditText>().single().setText("экран")
                 }
                 shot("search")
-                ui { check(!has("Ничего не найдено. Попробуйте другое слово.")); act.navigateBack() }
+                ui { check(has("Экран компьютера на телефоне")); act.navigateBack() }
+                stable()
+                ui { check(has("Найти функцию")) }
             }
             val longName = "Домашний компьютер в комнате с большим монитором"
             ui { Hub.state = Hub.State.ONLINE; Hub.pcName = longName; act.onHub("config",null) }

@@ -119,9 +119,17 @@ async function backgroundCheck() {
 }
 
 async function main() {
+  const firefox = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
+  assert.equal(firefox.manifest_version,2);
+  assert.deepEqual(firefox.background.scripts,['background.js']);
+  assert.ok(firefox.browser_specific_settings.gecko.id);
+  assert.equal(firefox.version,'1.5.3');
   for (const filename of ['manifest.json', 'manifest.chromium.json']) {
     const manifest = JSON.parse(fs.readFileSync(path.join(root, filename), 'utf8'));
-    assert.equal(manifest.version, '1.5.1');
+    assert.equal(manifest.version, firefox.version, 'both browser packages must ship the same runtime version');
+    assert.deepEqual(manifest.content_scripts, firefox.content_scripts);
+    assert.deepEqual(manifest.content_scripts[0].matches,['https://www.youtube.com/*']);
+    assert.equal(manifest.content_scripts[0].run_at,'document_start');
     for (const script of manifest.content_scripts[0].js) assert.ok(fs.existsSync(path.join(root, script)));
     assert.ok(fs.existsSync(path.join(root, manifest.options_ui.page)));
   }

@@ -70,6 +70,91 @@ object NearbyQa {
                 val bytes=ByteArrayOutputStream();NearbyProtocol.write(DataOutputStream(bytes),JSONObject().put("files",JSONArray(list)))
                 check(NearbyProtocol.entries(NearbyProtocol.read(DataInputStream(ByteArrayInputStream(bytes.toByteArray()))).getJSONArray("files")).size==128)
             }
+        test("long filenames keep their suffix and never split an emoji") {
+            val name="а".repeat(149)+"📸"+" длинный кадр.jpeg"
+            val e=NearbyProtocol.Entry("5".repeat(32),name,42L,"4".repeat(64))
+            val normalized=NearbyProtocol.entries(JSONArray(listOf(e.json()))).single().name
+            check(normalized.endsWith(".jpeg") && normalized.length<=150 && normalized.toByteArray().size<=240)
+            check(String(normalized.toByteArray())==normalized)
+            check(NearbyProtocol.entries(JSONArray(listOf(e.copy(name="..").json()))).single().name=="file")
+        }
+        test("old names and offsets resume and cancelled verification keeps the partial") {
+            val name="я".repeat(165)+".jpeg"
+            val i=item(70000)
+            val long=entry(i).copy(name=name)
+            val inbox=NearbyInbox(File(context.cacheDir,"nearby-qa-inbox"))
+            val current=NearbyProtocol.entries(JSONArray(listOf(long.json()))).single()
+            val old=long.copy(name=name.take(150))
+            try {
+                check(inbox.prepare(old)==0L)
+                source.copyTo(inbox.part(old),true)
+                check(inbox.prepare(current)==current.size)
+                check(runCatching{inbox.verify(current){false}}.isFailure)
+                check(inbox.part(current).length()==current.size)
+                inbox.verify(current)
+            } finally { inbox.discard(current) }
+        }
+        test("a queue for a different phone is refused before opening a stream") {
+            val i=item(256).copy(fingerprint="0".repeat(64))
+            (SSLSocketFactory.getDefault().createSocket() as SSLSocket).use { socket ->
+                check(runCatching{NearbyTransfer.transferSocket(socket,listOf(i),invite,g){}}.exceptionOrNull() is IllegalArgumentException)
+            }
+        }
+            test("partial cleanup cannot remove changed or completed copies") {
+                val inbox=NearbyInbox(File(context.cacheDir,"nearby-qa-inbox"))
+                val entry=entry(item(71000))
+                try {
+                    inbox.prepare(entry)
+                    val before=inbox.partials().single{it.entry.id==entry.id}
+                    inbox.part(entry).writeBytes(ByteArray(4096))
+                    check(!inbox.removePartial(before){error("No media was staged")})
+                    val partial=inbox.partials().single{it.entry.id==entry.id}
+                    check(partial.bytes==4096L)
+                    inbox.complete(entry)
+                    check(!inbox.removePartial(partial){error("Already saved")})
+                    check(inbox.done(entry))
+                } finally { inbox.discard(entry) }
+            }
+            if(context.packageName=="com.pocketlink.app.qa1220.remote.reconnectqa" && android.os.Build.MODEL.contains("sdk",true)) {
+                test("pending MediaStore row can be cleared, published Download and receipt remain") {
+                    val resolver=context.contentResolver
+                    val base=android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI
+                    val flag=android.provider.MediaStore.MediaColumns.IS_PENDING
+                    val inbox=NearbyInbox(File(context.filesDir,"nearby-inbox"))
+                    val rows=mutableListOf<android.net.Uri>()
+                    val work=mutableListOf<NearbyProtocol.Entry>()
+                    fun present(uri:android.net.Uri)=resolver.query(uri,arrayOf(flag),null,null,null)!!.use { it.moveToFirst() }
+                    try {
+                        for(idx in 0..1) {
+                            val e=entry(item(512))
+                            work+=e
+                            inbox.prepare(e)
+                            source.copyTo(inbox.part(e),true)
+                            val uri=checkNotNull(resolver.insert(base,android.content.ContentValues().apply{
+                                put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME,e.name)
+                                put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH,"Download/PocketLink")
+                                put(android.provider.MediaStore.MediaColumns.MIME_TYPE,"application/octet-stream")
+                                put(flag,1)
+                            }))
+                            rows+=uri
+                            inbox.mark(e,"uri",uri.toString())
+                            resolver.openOutputStream(uri)!!.use { out -> source.inputStream().use { it.copyTo(out) } }
+                            if(idx==1)check(resolver.update(uri,android.content.ContentValues().apply{put(flag,0)},null,null)==1)
+                        }
+                        val selection=inbox.partials().filter { it.entry.id in work.map { e->e.id } }
+                        check(selection.size==2 && rows.all{present(it)})
+                        runner.runOnMainSync { NearbyTransfer.removeIncomplete(selection) }
+                        val until=android.os.SystemClock.elapsedRealtime()+5000L
+                        while(NearbyTransfer.clearing && android.os.SystemClock.elapsedRealtime()<until)Thread.sleep(25)
+                        check(!present(rows.first()) && !inbox.part(work.first()).exists()){"Pending row not cleared"}
+                        check(present(rows.last()) && inbox.done(work.last())){"Published download lost"}
+                        resolver.openInputStream(rows.last())!!.use { check(NearbyProtocol.digest(it,512L)==work.last().hash) }
+                    } finally {
+                        rows.forEach { uri-> runCatching{resolver.delete(uri,null,null)} }
+                        work.forEach { inbox.discard(it) }
+                    }
+                }
+            }
             test("TLS pin rejects a different receiver certificate") {
                 val server=tls.serverSocketFactory.createServerSocket(0,1,InetAddress.getByName("127.0.0.1")) as SSLServerSocket
                 val remote=pool.submit{runCatching{(server.accept() as SSLSocket).use{it.startHandshake()}}}
@@ -142,22 +227,34 @@ object NearbyQa {
                     val start=NearbyActivity::class.java.getDeclaredMethod("startDiscovery").apply{isAccessible=true}
                     val timer=NearbyActivity::class.java.getDeclaredField("scanTimeout").apply{isAccessible=true}
                     val handler=NearbyActivity::class.java.getDeclaredField("scanHandler").apply{isAccessible=true}.get(act) as android.os.Handler
-                    start.invoke(act);val first=timer.get(act) as Runnable
-                    check(handler.hasCallbacks(first))
-                    start.invoke(act);val second=timer.get(act) as Runnable
-                    check(first!==second && !handler.hasCallbacks(first) && handler.hasCallbacks(second))
+                    val devices=NearbyActivity::class.java.getDeclaredField("devices").apply{isAccessible=true}.get(act) as android.widget.LinearLayout
+                    fun scan(): Runnable? {
+                        start.invoke(act)
+                        val current=timer.get(act) as? Runnable
+                        if(current!=null)check(handler.hasCallbacks(current))
+                        else {
+                            val hint=(devices.getChildAt(0) as android.widget.TextView).text.toString()
+                            check("QR" in hint && "Ищу" !in hint)
+                        }
+                        return current
+                    }
+                    val first=scan()
+                    val second=scan()
+                    if(first!=null)check(first!==second && !handler.hasCallbacks(first))
                     NearbyActivity::class.java.getDeclaredMethod("stopDiscovery").apply{isAccessible=true}.invoke(act)
-                    check(!handler.hasCallbacks(second) && timer.get(act)==null)
+                    check((second==null || !handler.hasCallbacks(second)) && timer.get(act)==null)
                 }
+                shot("nearby-discovery")
                 runner.runOnMainSync{
+                    field("busy",true);field("sending",true)
                     field("recipient",invite.copy(name="Samsung Galaxy M21"));field("status","Передача на Samsung Galaxy M21")
                     field("progress",NearbyTransfer.Progress("Фото и видео.zip",384000000,1073741824,18500000,"Отправка"));refresh.invoke(act)
                 };shot("nearby-progress-preview")
-                runner.runOnMainSync{field("invitation",invite);field("recipient",null);field("progress",null);field("status","Готов к приёму · покажите QR отправителю");refresh.invoke(act)}
+                runner.runOnMainSync{field("sending",false);field("invitation",invite);field("recipient",null);field("progress",null);field("status","Готов к приёму · покажите QR отправителю");refresh.invoke(act)}
                 shot("nearby-qr-preview")
                 runner.runOnMainSync{field("invitation",null);field("offer",NearbyTransfer.Offer("iQOO 13",listOf(NearbyProtocol.Entry("1".repeat(32),"Фото и видео.zip",1073741824,"2".repeat(64))),CompletableFuture()));refresh.invoke(act)}
                 shot("nearby-consent-preview")
-                runner.runOnMainSync{field("offer",null);field("recipient",null);act.finish()}
+                runner.runOnMainSync{field("offer",null);field("recipient",null);field("busy",false);act.finish()}
             }
             test("system multi-file share asks recipient and routes only to phone") {
                 val before=Hub.transfers().size
@@ -167,7 +264,11 @@ object NearbyQa {
                 val dialog=MainActivity::class.java.getDeclaredField("shareDialog").apply{isAccessible=true}.get(act) as AlertDialog
                 check(dialog.isShowing)
                 val monitor=runner.addMonitor(NearbyActivity::class.java.name,null,false)
-                runner.runOnMainSync{dialog.listView.performItemClick(dialog.listView.getChildAt(1),1,1)}
+                runner.runOnMainSync {
+                    val list=dialog.listView
+                    val pos=(0 until list.count).single { (list.getItemAtPosition(it) as FileShareTargets.Choice).nearby }
+                    list.performItemClick(list.getChildAt(pos-list.firstVisiblePosition),pos,pos.toLong())
+                }
                 val nearby=runner.waitForMonitorWithTimeout(monitor,4000) as? NearbyActivity ?: error("No phone recipient screen")
                 runner.removeMonitor(monitor);runner.waitForIdleSync()
                 val shared=NearbyActivity::class.java.getDeclaredField("shared").apply{isAccessible=true}.get(nearby) as List<*>
