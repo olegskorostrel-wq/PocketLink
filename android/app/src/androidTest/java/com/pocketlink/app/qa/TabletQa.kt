@@ -228,6 +228,101 @@ object TabletQa {
                 Prefs.pcByHost("127.0.0.1")?.fingerprint==Hub.connectedId && Hub.supportsTablet }
             val saved=checkNotNull(Prefs.pcByHost("127.0.0.1"))
             pass("Pin and TLS connection to test desktop")
+            if (suite=="dual-camera10") {
+                host(true,"camera" to true)
+                until("camera permission on the test PC"){Hub.can("camera") && Hub.remoteModuleEnabled("camera")}
+                if (args.getString("lens")=="front") ui { Prefs.cameraFacing="front" }
+                val web=ui { WebcamPage(act).also { act.openUtility(it) } }
+                fun label(value:String)=all(web.root).filterIsInstance<TextView>().firstOrNull {
+                    it.isShown && it.text.toString()==value
+                }
+                fun press(value:String)=ui { check(checkNotNull(label(value)).performClick()) }
+                until("webcam page"){ui { web.root.isShown && web.root.alpha==1f && label("Использовать как веб-камеру")!=null }}
+                shot("camera-idle")
+                if (args.getString("help")=="true") {
+                    fun tapUi(text:String) {
+                        val root = checkNotNull(r.uiAutomation.rootInActiveWindow)
+                        val node = root.findAccessibilityNodeInfosByText(text).first { it.text?.toString()==text }
+                        check(node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK))
+                        r.waitForIdleSync()
+                    }
+                    ui { web.openSettings() }
+                    r.waitForIdleSync()
+                    tapUi("Работа в фоне")
+                    shot("camera-help")
+                    tapUi("Разрешения Android")
+                    until("background permission settings"){!ui { web.root.isShown }}
+                    shot("camera-permissions")
+                    back()
+                    until("camera after settings"){ui {web.root.isShown && web.root.alpha==1f}}
+                    check(!PhoneCameraService.active)
+                    pass("Background help and return leave camera stopped")
+                }
+                press("Использовать как веб-камеру")
+                until("measured local rate",16000) { ui {
+                    val format=PhoneCameraService.outputFormat
+                    format!=null && format.contains("Отправка") && label(format)!=null &&
+                        all(web.root).filterIsInstance<CameraPreview>().any{it.hasFrame}
+                }}
+                shot("camera-stream")
+                val background = args.getString("background")=="true"
+                if (background) {
+                    check(r.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME))
+                    until("PocketLink is in the background"){!Hub.uiVisible && !ui { web.root.isShown }}
+                }
+                val preview=ui { all(web.root).filterIsInstance<CameraPreview>().single() }
+                val frameField=CameraPreview::class.java.getDeclaredField("frame").apply { isAccessible=true }
+                var previousFrame:Any?=null
+                var shownFrames=0
+                val countDraws=android.view.ViewTreeObserver.OnDrawListener {
+                    val image=frameField.get(preview)
+                    if (image!=null && previousFrame!==image) shownFrames++
+                    previousFrame=image
+                }
+                if (!background) ui { preview.viewTreeObserver.addOnDrawListener(countDraws) }
+                val before=host().getLong("cameraFrames")
+                val start=SystemClock.elapsedRealtime()
+                r.sendStatus(0,Bundle().apply{putString("stream","CAMERA_GRAPH_READY\n")})
+                Thread.sleep(args.getString("holdMs")?.toLongOrNull()?.coerceIn(2000L,300000L)?:12000L)
+                val state=host()
+                val ms=SystemClock.elapsedRealtime()-start
+                val frames=state.getLong("cameraFrames")-before
+                check(frames>3 && state.getInt("audioPackets")==0)
+                if (!background) {
+                    ui { preview.viewTreeObserver.removeOnDrawListener(countDraws) }
+                    check(shownFrames>0)
+                    pass("Self preview drew $shownFrames frames in ${ms}ms")
+                    shot("camera-stable")
+                }
+                if (state.has("receivedChanges")) pass("Received JPEG changes ${state.getLong("receivedChanges")}, sent ${state.getLong("sentChanges")}/${state.getLong("sentCount")} to DirectShow")
+                pass("Camera2 to TLS receiver: $frames JPEG in ${ms}ms · ${PhoneCameraService.outputFormat?.replace('\n',' ')}")
+                if (background) {
+                    check(!Hub.uiVisible && PhoneCameraService.active && state.getBoolean("cameraActive"))
+                    check(state.getInt("cameraStarts")==1 && state.getInt("cameraStops")==0)
+                    val manager=ctx.getSystemService(android.app.NotificationManager::class.java)
+                    val notification=manager.activeNotifications.first { it.notification.channelId=="camera" }.notification
+                    notification.actions.first { it.title.toString()=="Остановить" }.actionIntent.send()
+                    until("notification stop reaches Windows"){!PhoneCameraService.active && !host().getBoolean("cameraActive")}
+                    check(host().getInt("cameraStops")==0) { "Android stop removed virtual endpoint" }
+                    pass("Background remained live without a restart, notification stop cleared frames")
+                    return
+                }
+                press("Остановить веб-камеру")
+                until("no camera after stop") { !PhoneCameraService.active && !host().getBoolean("cameraActive") }
+                shot("camera-stopped")
+                val otherLens=if (Prefs.cameraFacing=="front") "Задняя" else "Передняя"
+                if (ui { label(otherLens)!=null }) {
+                    press(otherLens)
+                    press("Использовать как веб-камеру")
+                    until("front camera",13000){ PhoneCameraService.outputFormat?.contains("Отправка")==true }
+                    shot(if (otherLens=="Задняя") "camera-rear" else "camera-front")
+                    host(true,"camera" to true,"denyCamera" to true)
+                    until("PC access revoked"){!Hub.can("camera") && !PhoneCameraService.active && !host().getBoolean("cameraActive")}
+                    shot("camera-denied")
+                    pass("Switch lens and revoke access without reopening capture")
+                }
+                return
+            }
             host(false)
             ui { act.openUtility(page) }
             until("permission prompt"){textContains("разрешите доступ этому устройству")}

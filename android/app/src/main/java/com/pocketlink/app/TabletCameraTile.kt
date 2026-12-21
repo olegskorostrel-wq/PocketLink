@@ -19,7 +19,7 @@ import kotlin.math.roundToInt
 internal class TabletCameraTile(
     context: Context, private val prefs: SharedPreferences, hide: () -> Unit
 ) : FrameLayout(context) {
-    private val video = CameraPreview(context)
+    private val video = CameraPreview(context, shareWithDisplay = true)
     private var large = false
     private var xFraction = prefs.getFloat("previewX", 1f).coerceIn(0f,1f)
     private var yFraction = prefs.getFloat("previewY", 1f).coerceIn(0f,1f)

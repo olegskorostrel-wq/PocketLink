@@ -42,7 +42,7 @@ sudo apt install qrencode
 ```bash
 (
   set -eu
-  cd "$HOME/pocketlink-1.16.25/relay"
+  cd "$HOME/pocketlink-1.16.28/relay"
   app=/opt/pocketlink/relay
   data=/var/lib/pocketlink-helper
   sudo test ! -e "$app"

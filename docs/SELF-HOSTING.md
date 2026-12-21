@@ -41,7 +41,7 @@ Windows ── WSS ──▶ тот же домен                             
 <a id="package"></a>
 ## 2. Загрузка и проверка
 
-В [архиве сервера](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.25-preview/PocketLink-Wake-Helper-1.0.0-sources.zip) есть **Relay 1.3.1**, **Wake Helper 1.0.0**, шаблоны служб, тесты и эти руководства. Номер в имени архива относится к помощнику. Используйте [именно этот выпуск](https://github.com/olegskorostrel-wq/PocketLink/releases/tag/v1.16.25-preview) для Android 1.16.25 и Windows 1.14.23. В архиве обновлены руководства и снимки экрана. Если Relay 1.3.1 и Wake Helper 1.0.0 уже настроены, сохраните текущую установку, комнаты и сопряжения. Команды ниже предназначены для новой установки.
+В [архиве сервера](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.28-preview/PocketLink-Wake-Helper-1.0.0-sources.zip) есть **Relay 1.3.1**, **Wake Helper 1.0.0**, шаблоны служб, тесты и эти руководства. Номер в имени архива относится к помощнику. Используйте [именно этот выпуск](https://github.com/olegskorostrel-wq/PocketLink/releases/tag/v1.16.28-preview) для Android 1.16.28 и Windows 1.14.26. В архиве обновлены руководства и снимки экрана. Если Relay 1.3.1 и Wake Helper 1.0.0 уже настроены, сохраните текущую установку, комнаты и сопряжения. Команды ниже предназначены для новой установки.
 
 ```bash
 sudo apt update
@@ -58,9 +58,9 @@ npm --version
 (
   set -eu
   umask 077
-  mkdir "$HOME/pocketlink-1.16.25"
-  cd "$HOME/pocketlink-1.16.25"
-  base='https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.25-preview'
+  mkdir "$HOME/pocketlink-1.16.28"
+  cd "$HOME/pocketlink-1.16.28"
+  base='https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.28-preview'
   zip=PocketLink-Wake-Helper-1.0.0-sources.zip
   curl -fL "$base/SHA256SUMS.txt" -o SHA256SUMS.txt
   curl -fL "$base/$zip" -o "$zip"
@@ -99,7 +99,7 @@ scp -o StrictHostKeyChecking=ask .\PocketLink-room.json admin@linux-host:~/first
 (
   set -eu
   umask 077
-  cd "$HOME/pocketlink-1.16.25/relay"
+  cd "$HOME/pocketlink-1.16.28/relay"
   proxy=caddy
   case "$proxy" in caddy|cloudflare) ;; *) exit 1 ;; esac
   reg=/etc/pocketlink-relay
@@ -146,7 +146,7 @@ sudo ss -ltnp 'sport = :47881'
 
 ```bash
 sudo apt install caddy
-cd "$HOME/pocketlink-1.16.25/relay"
+cd "$HOME/pocketlink-1.16.28/relay"
 cat deploy/Caddyfile.example
 sudo cp -an /etc/caddy/Caddyfile "/etc/caddy/Caddyfile.before-pocketlink.$(date +%s)"
 sudoedit /etc/caddy/Caddyfile
@@ -182,7 +182,7 @@ cloudflared tunnel route dns pocketlink relay.example.com
 (
   set -eu
   umask 077
-  cd "$HOME/pocketlink-1.16.25/relay"
+  cd "$HOME/pocketlink-1.16.28/relay"
   uuid='REPLACE-WITH-TUNNEL-UUID'
   domain='relay.example.com'
   printf '%s\n' "$uuid" | grep -Eq '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'

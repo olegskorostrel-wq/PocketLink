@@ -367,6 +367,7 @@ class MainActivity : ComponentActivity(), Hub.Observer {
         runCatching{ScenarioSchedule.reconcile(this,true)}.onFailure{Automation.scheduleError(it)}
         if(Automation.needsBackground()&&!AutomationService.running)Automation.refresh()
         Hub.uiVisible = true
+        if (PhoneCameraService.active) Hub.emit("camera.visibility")
         Hub.foreground()
         Features.sharingChanged()
         Hub.observe(this)
@@ -393,6 +394,7 @@ class MainActivity : ComponentActivity(), Hub.Observer {
         capturedVolumeKeys.clear()
         Hub.uiVisible = false
         Hub.unobserve(this)
+        if (PhoneCameraService.active) Hub.emit("camera.visibility")
         clipboard.removePrimaryClipChangedListener(clipListener)
         pages.getOrNull(current)?.onHide()
         utility?.onHide()

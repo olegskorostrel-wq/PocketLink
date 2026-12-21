@@ -6,7 +6,7 @@
 
 ## Быстрый вызов по USB
 
-В PocketLink для Windows 1.14.23 нажмите **Ctrl + Alt + M**. На русской раскладке это та же физическая клавиша, что и **Ь**. PocketLink может быть свёрнут в трей. Модуль **Экран телефона** должен быть включён, а отладка по USB подтверждена именно на этом ПК.
+В PocketLink для Windows 1.14.26 нажмите **Ctrl + Alt + M**. На русской раскладке это та же физическая клавиша, что и **Ь**. PocketLink может быть свёрнут в трей. Модуль **Экран телефона** должен быть включён, а отладка по USB подтверждена именно на этом ПК.
 
 - **Один кабель.** Откроется окно с экраном Android. Управляйте устройством мышью и клавиатурой.
 - **Несколько кабелей.** Нажмите цифру возле нужной модели или щёлкните её название. **Esc** закрывает выбор. Чтобы увидеть оба экрана, нажмите сочетание ещё раз и выберите второе устройство.
@@ -42,7 +42,7 @@
 
 ## Возможности
 
-В Windows 1.14.23 доступны [11 готовых режимов и перечень параметров scrcpy](SCRCPY-COVERAGE.md). В таблице отмечено, какие параметры используют готовые режимы и что можно задать вручную.
+В Windows 1.14.26 доступны [11 готовых режимов и перечень параметров scrcpy](SCRCPY-COVERAGE.md). В таблице отмечено, какие параметры используют готовые режимы и что можно задать вручную.
 
 Кнопка **Параметры и сочетания** открывает локальный справочник `scrcpy/SCRCPY-OPTIONS.txt`. В разделе **Дополнительные параметры scrcpy** можно указать аргументы запуска. При выборе устройства вручную через параметры оставьте список устройств пустым. Для двух окон выбирайте устройства из списка и уберите `--kill-adb-on-close`.
 
@@ -60,7 +60,7 @@
 ]
 ```
 
-В Windows 1.14.23 готовый режим записи сам создаёт новое имя MKV при каждом запуске. Файлы попадают в папку scrcpy. Перенесите их в личную папку перед обновлением. При ручном редактировании укажите существующую папку и новое имя. Если путь занят, выберите другое имя или заново выберите режим записи. В готовых режимах автосинхронизация буфера scrcpy отключена. Для ручной передачи используйте кнопку PocketLink.
+В Windows 1.14.26 готовый режим записи сам создаёт новое имя MKV при каждом запуске. Файлы попадают в папку scrcpy. Перенесите их в личную папку перед обновлением. При ручном редактировании укажите существующую папку и новое имя. Если путь занят, выберите другое имя или заново выберите режим записи. В готовых режимах автосинхронизация буфера scrcpy отключена. Для ручной передачи используйте кнопку PocketLink.
 
 ## Буфер ПК → телефон
 
@@ -70,17 +70,17 @@
 
 ## USB shortcut in Windows
 
-In PocketLink for Windows 1.14.23, enable **Экран телефона** (Android screen), connect your phone or tablet using a data cable, and approve USB debugging for your own PC. Press **Ctrl + Alt + M** while PocketLink is running in the system tray. Plugging in a cable alone does not open a window.
+In PocketLink for Windows 1.14.26, enable **Экран телефона** (Android screen), connect your phone or tablet using a data cable, and approve USB debugging for your own PC. Press **Ctrl + Alt + M** while PocketLink is running in the system tray. Plugging in a cable alone does not open a window.
 
 With several devices connected, click a model, press its number or use **Esc** to cancel. Repeat for a second device. Selecting the same device brings back the existing PocketLink window when Windows allows it. Otherwise use the taskbar. New shortcut windows have no audio, recording or automatic clipboard sync. Use the Android screen page for wireless access or a different preset.
 
 Go to **Настройки → Горячие клавиши → Экран Android по USB** to disable the shortcut or choose **Ctrl + Alt + P**, **Ctrl + Alt + T** or **Ctrl + Shift + F8**. If the combination is taken, select another one or free it and click **Повторить** (Retry).
 
-In Windows 1.14.23 the recording preset picks a new MKV name for each launch. [Presets, arguments and limitations](SCRCPY-COVERAGE.md#english)
+In Windows 1.14.26 the recording preset picks a new MKV name for each launch. [Presets, arguments and limitations](SCRCPY-COVERAGE.md#english)
 
 ## Совместимость и пределы проверки
 
-Целевая платформа PocketLink для ПК — Windows 10 2004 (сборка 19041) и новее, x64. В автономный ZIP 1.14.23 включён .NET. Для интерфейса нужен WebView2. Приложение на телефоне требует Android 10 или новее. Возможности scrcpy зависят от версии Android, производителя и разрешений.
+Целевая платформа PocketLink для ПК — Windows 10 2004 (сборка 19041) и новее, x64. В автономный ZIP 1.14.26 включён .NET. Для интерфейса нужен WebView2. Приложение на телефоне требует Android 10 или новее. Возможности scrcpy зависят от версии Android, производителя и разрешений.
 
 Запуск scrcpy на планшете проверен отдельно. Работа двух окон проверялась на тестовых процессах. Одновременный показ экранов двух физических устройств и воспроизведение полученной записи ещё требуют проверки.
 

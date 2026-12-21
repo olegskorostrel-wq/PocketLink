@@ -19,7 +19,7 @@ import kotlin.math.roundToInt
  * A local view of the JPEG already sent to Windows. No second camera session,
  * extra network traffic or frame history. One decode at most, including delivery.
  */
-internal class CameraPreview(context: Context) : View(context) {
+internal class CameraPreview @JvmOverloads constructor(context: Context, private val shareWithDisplay: Boolean = false) : View(context) {
     private class Feed(val id: String) {
         val thread = HandlerThread("PocketLink-self-view", Process.THREAD_PRIORITY_BACKGROUND).apply { start() }
         val decode = Handler(thread.looper)
@@ -86,7 +86,10 @@ internal class CameraPreview(context: Context) : View(context) {
         val current = feed ?: return
         val now = SystemClock.elapsedRealtime()
         if (id != current.id || now < current.next || !current.busy.compareAndSet(false,true)) return
-        current.next = now + 60
+        // Standalone sends are already paced by CameraCadence. Preview each
+        // completed send when the decoder is free, never delaying the next one.
+        // Only the small tablet tile shares its budget with the second display.
+        if (shareWithDisplay) current.next = now + 60
         current.decode.post {
             if (feed !== current) return@post
             val bitmap = try {

@@ -36,17 +36,23 @@ class WebcamPage(act: MainActivity) : Page(act) {
     override val hasSettings = true
     private fun qualityLabel() = when(Prefs.cameraQuality) { "economy" -> "480p · до 10 кадров/с"; "quality" -> "1080p · до 30 кадров/с"; else -> "720p · до 30 кадров/с" }
     private val quality = muted(act, qualityLabel())
-    private val hint = muted(act, "В Discord выберите PocketLink Camera. Звук выбирается отдельно. При потере связи камера выключится.")
+    private val hint = muted(act, "")
     private val compact = act.resources.configuration.run {
         screenWidthDp >= 540 && screenWidthDp > screenHeightDp && screenHeightDp < 490
     }
     override fun openSettings() {
-        AlertDialog.Builder(act).setTitle("Настройки веб-камеры").setItems(arrayOf("Выбор камеры", "Качество: " + qualityLabel())) { _, item ->
+        AlertDialog.Builder(act).setTitle("Настройки веб-камеры").setItems(arrayOf("Выбор камеры", "Качество: " + qualityLabel(), "Работа в фоне")) { _, item ->
             if(item==0) AlertDialog.Builder(act).setTitle("Выбор камеры")
                 .setSingleChoiceItems(labels.map { "$it камера" }.toTypedArray(), lenses.indexOf(facing)) { dialog, index ->
                     dialog.dismiss()
                     chooseLens(index)
                 }.setNegativeButton("Отмена", null).show()
+            else if (item==2) {
+                AlertDialog.Builder(act).setTitle("Работа камеры в фоне")
+                    .setMessage("Дождитесь видео на телефоне, затем переключитесь в другое приложение. Передачу можно остановить из уведомления PocketLink.\n\nЕсли видео пропадает, откройте «Разрешения Android» и проверьте показ уведомлений и работу в фоне без ограничений. На некоторых телефонах есть отдельное ограничение в настройках батареи.\n\nПосле потери связи или отзыва доступа понадобится запустить камеру вручную.")
+                    .setPositiveButton("Разрешения Android") { _,_ -> act.openUtility(DevicePage(act,"Разрешения Android")) }
+                    .setNegativeButton("Закрыть",null).show()
+            }
             else { val keys=listOf("economy","balanced","quality")
                 AlertDialog.Builder(act).setTitle("Качество камеры").setSingleChoiceItems(arrayOf("Экономный · 480p / 10 кадров/с","Сбалансированный · 720p / 30 кадров/с","Чёткий · 1080p / 30 кадров/с"),keys.indexOf(Prefs.cameraQuality).coerceAtLeast(0)) { dialog,index ->
                     Prefs.cameraQuality=keys[index]; quality.text=qualityLabel();dialog.dismiss()
@@ -97,7 +103,7 @@ class WebcamPage(act: MainActivity) : Page(act) {
             active -> PhoneCameraService.message
             waiting -> "Проверяю готовность камеры на ПК…"
             note.isNotEmpty() -> note
-            else -> "На ПК установите компонент виртуальной камеры в разделе «Веб-камера». Отладка Android не требуется."
+            else -> PhoneCameraService.lastInterruption ?: "На ПК установите компонент в разделе «Веб-камера» и выберите PocketLink Camera в программе видеосвязи. В Windows 10 нужна поддержка DirectShow."
         }
         preview.visibility=if(active && allowed()) View.VISIBLE else View.GONE
         preview.refresh()
@@ -107,6 +113,8 @@ class WebcamPage(act: MainActivity) : Page(act) {
         quality.text=format ?: qualityLabel()
         quality.visibility=if(active && format==null) View.GONE else View.VISIBLE
         status.visibility=if(format==null) View.VISIBLE else View.GONE
+        hint.text=if (active) "Можно свернуть приложение. Чтобы выключить камеру, нажмите «Остановить» в уведомлении PocketLink." else
+            "Если видео прерывается при сворачивании, откройте настройки веб-камеры → «Работа в фоне»."
         hint.visibility=if(active && compact) View.GONE else View.VISIBLE
         start.visibility=if(active || waiting || !allowed()) View.GONE else View.VISIBLE
         stop.visibility=if(active || waiting) View.VISIBLE else View.GONE
@@ -120,6 +128,10 @@ class WebcamPage(act: MainActivity) : Page(act) {
     }
     override fun onHub(ev:String,data:Any?) {
         if(!shown)return
+        if (ev == "camera.rate") {
+            if (allowed()) PhoneCameraService.outputFormat?.let { quality.text=it }
+            return
+        }
         if (ev == "state") note = ""
         if (ev == "camera.local") note = PhoneCameraService.message
         session.onHub(ev, data)

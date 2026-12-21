@@ -2,7 +2,7 @@
 
 [Русский](USER-GUIDE.md) · **English** · [Downloads](../README.en.md#download) · [Self-hosting](SELF-HOSTING.en.md) · [Wake-on-LAN](WAKE-ON-LAN.en.md)
 
-For Android **1.16.25**, Windows **1.14.23**, Firefox extension **1.5.1** and Chrome or Yandex Browser extension **1.5.3**. The app uses Russian labels. Screenshots show test devices. Your names and addresses will differ.
+For Android **1.16.28**, Windows **1.14.26**, Firefox extension **1.5.1** and Chrome or Yandex Browser extension **1.5.3**. The app uses Russian labels. Screenshots show test devices. Your names and addresses will differ.
 
 | I want to… | Go to |
 | --- | --- |
@@ -23,7 +23,7 @@ For Android **1.16.25**, Windows **1.14.23**, Firefox extension **1.5.1** and Ch
 
 For PC control, screen viewing and file transfers, connect both devices to the same trusted network. Ethernet on the PC and Wi-Fi on the phone work together. For Android-to-Android transfers, install the APK on both phones and [skip to nearby sharing](#nearby).
 
-1. Get [the Windows ZIP and Android APK from the same release](https://github.com/olegskorostrel-wq/PocketLink/releases/tag/v1.16.25-preview). On Windows 10/11 x64, **Extract all** into a permanent folder such as `Documents\PocketLink`. Run **PocketLink.exe** there. Keep all adjacent files together. The ZIP includes .NET. The interface needs [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
+1. Get [the Windows ZIP and Android APK from the same release](https://github.com/olegskorostrel-wq/PocketLink/releases/tag/v1.16.28-preview). On Windows 10/11 x64, **Extract all** into a permanent folder such as `Documents\PocketLink`. Run **PocketLink.exe** there. Keep all adjacent files together. The ZIP includes .NET. The interface needs [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
 2. If Windows Firewall prompts you, allow PocketLink on your trusted private network. Leave router ports closed for local use. Reopen the app from the notification area near the clock. Select the Windows features you want in the setup wizard, or skip it.
 3. On Android 10 or later, open **PocketLink.apk**. If Android asks for permission to install unknown apps, allow just the app you used to open the verified APK. You can revoke this permission afterwards. When updating, first try the PC already in your list.
 4. Tap **Настроить под себя** (Customize). Choose a preset, tap **Продолжить** (Continue), review the switches and tap **Сохранить выбор → Подключить компьютер** (Save selection → Connect computer). To reach Home without a PC, choose **Начать пользоваться** (Get started).
@@ -123,7 +123,7 @@ Choose **Просмотр экрана ПК** to mirror an existing monitor. Use
 
 ![Tablet placement, image quality and USB settings on a test device](images/second-display-setup.png)
 
-**Camera during a session.** Enable [Веб-камера](#av) on Windows 11 and Android, install the PocketLink Camera component on your PC and grant the tablet camera access. Open the three-dot panel, tap the camera button, check the PC name and select **Включить**. Choose **PocketLink Camera** in your video app. Enable the microphone separately.
+**Camera during a session.** Enable [Веб-камера](#av) on Windows and Android, install the PocketLink Camera component on your PC and grant the tablet camera access. Open the three-dot panel, tap the camera button, check the PC name and select **Включить**. Choose **PocketLink Camera** in your video app. Enable the microphone separately.
 
 Drag the self-view to a corner. Tap to enlarge it. The minus button only hides the preview. The green camera button means video is still being sent. Tap it to stop video while keeping the desktop open. Move your windows back to the main monitor before ending the session.
 
@@ -194,14 +194,16 @@ Turn off debugging when you finish. Revoke trust on shared computers. ADB grants
 
 Both features use PocketLink pairing. Start each stream on the phone. USB debugging is unnecessary.
 
-### Webcam on Windows 11
+### Webcam on Windows 10 and 11
+
+[Camera setup](CAMERA.md#english). Use the full Windows ZIP for DirectShow apps on Windows 10 x64 build 19041 or later. The separate Camera 1.1 ZIP is for Windows 11.
 
 On the PC open **Модули → Компоненты на ПК → Проверить файлы** (Modules → PC components → Verify files). If the component is missing or damaged, stop streaming and temporarily disable the module. Click **Установить / восстановить из ZIP** (Install / restore from ZIP) and select the intact `PocketLink-Windows.zip` or `PocketLink-Camera-1.1-component.zip` from the same Windows release. Keep this ZIP compressed. Re-enable the module after verification. **Откатить** (Roll back) restores the previous verified copy if available.
 
 1. Open **Веб-камера** (Webcam) on the PC. Install PocketLink Camera if prompted. Confirm only a verified component. Restart your video calling app if necessary.
 2. On Android open **Модули → Веб-камера** (Modules → Webcam). Allow camera access, pick front or rear and start with **720p**. Tap **Использовать как веб-камеру** (Use as webcam).
 3. In Discord go to **User Settings → Voice & Video → Camera** and select **PocketLink Camera**. In other apps select the same device and check the preview.
-4. For stutter, first check a direct home connection, lighting, phone temperature and whether another app is using the camera. Try 480p. For more detail choose 1080p. The 720p and 1080p modes target up to 30 fps. Internet profiles can further limit the stream. Windows 10 does not support this direct virtual camera component.
+4. For stutter, first check a direct home connection, lighting, phone temperature and whether another app is using the camera. Try 480p. For more detail choose 1080p. The 720p and 1080p modes target up to 30 fps. Internet profiles can further limit the stream.
 
 ### Microphone in Discord or a game
 
@@ -229,8 +231,8 @@ Media keys can pause basic playback. For search, tab selection, queues and end-o
 
 ### Installation
 
-- **Firefox 142 or newer.** Download [the signed PocketLink-Firefox.xpi](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.25-preview/PocketLink-Firefox.xpi). Press **Ctrl+Shift+A → gear icon → Install Add-on From File**. Pick the XPI, review permissions and confirm. This is a persistent installation. Remove any temporary copy first. Keep signature checks enabled.
-- **Chrome 120+ and compatible Yandex Browser versions.** [Download the extension ZIP](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.25-preview/PocketLink-Chrome-Yandex.zip) and extract to a permanent folder. Go to `chrome://extensions` or the extensions page in Yandex Browser. Enable Developer mode and select **Load unpacked**. Choose the folder containing `manifest.json`. Managed browsers may restrict this installation method.
+- **Firefox 142 or newer.** Download [the signed PocketLink-Firefox.xpi](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.28-preview/PocketLink-Firefox.xpi). Press **Ctrl+Shift+A → gear icon → Install Add-on From File**. Pick the XPI, review permissions and confirm. This is a persistent installation. Remove any temporary copy first. Keep signature checks enabled.
+- **Chrome 120+ and compatible Yandex Browser versions.** [Download the extension ZIP](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.28-preview/PocketLink-Chrome-Yandex.zip) and extract to a permanent folder. Go to `chrome://extensions` or the extensions page in Yandex Browser. Enable Developer mode and select **Load unpacked**. Choose the folder containing `manifest.json`. Managed browsers may restrict this installation method.
 
 ### First connection
 

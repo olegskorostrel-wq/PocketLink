@@ -16,6 +16,7 @@ import java.io.ByteArrayOutputStream
 /** Camera frames are sent only after a foreground user action and Android camera permission. */
 class PhoneCameraService : Service() {
     private data class Request(val id:String, val connection:PcConnection, val displayOwner:Any?) {
+        val pcId = Hub.connectedId
         @Volatile var preview: java.lang.ref.WeakReference<CameraPreview>? = null
         @Volatile var lastFrameMs = 0L
         @Volatile var rate = ""
@@ -30,9 +31,14 @@ class PhoneCameraService : Service() {
         fun sent(size: Int): Boolean {
             val now = SystemClock.elapsedRealtime()
             val first = lastFrameMs == 0L
+            val resumed = now - lastFrameMs >= 1500
             lastFrameMs = now
-            if (first) from = now
-            else if (displayOwner != null) {
+            if (first || resumed) {
+                from = now
+                frames = 0
+                bytes = 0L
+                rate = ""
+            } else {
                 frames++
                 bytes += size
                 val elapsed = now - from
@@ -41,6 +47,9 @@ class PhoneCameraService : Service() {
                     frames = 0
                     bytes = 0
                     from = now
+                    if (displayOwner == null && preview?.get() != null) Hub.main.post {
+                        if (pending === this && Hub.conn === connection) Hub.emit("camera.rate")
+                    }
                 }
             }
             return first
@@ -51,7 +60,9 @@ class PhoneCameraService : Service() {
         @Volatile private var pending:Request? = null
         val active:Boolean get() = pending != null
         internal val starting get() = pending?.lastFrameMs == 0L
-        internal val outputFormat get() = pending?.takeIf { it.lastFrameMs > 0L }?.format
+        internal val outputFormat get() = pending?.takeIf { it.lastFrameMs > 0L }?.let {
+            it.format + if (it.rate.isEmpty()) "" else "\nОтправка · ${it.rate}"
+        }
         internal val sendInfo: String get() {
             val ticket = pending ?: return ""
             return when {
@@ -62,6 +73,11 @@ class PhoneCameraService : Service() {
         }
         @Volatile var message = ""
             private set
+        // Only a diagnostic for the device that started this session. Never
+        // persist a request or restart camera access after process death.
+        private var interruptedPc: String? = null
+        internal val lastInterruption: String?
+            get() = message.takeIf { interruptedPc != null && interruptedPc == Hub.connectedId && pending == null }
 
         private fun publish(value:String) {
             message=value
@@ -108,6 +124,7 @@ class PhoneCameraService : Service() {
             if (displayOwner != null && (pending != null || facing != "front")) return false
             val ticket=Request(java.util.UUID.randomUUID().toString(),stream,displayOwner)
             val previous=pending
+            interruptedPc=null
             pending=ticket
             try {
                 ctx.startForegroundService(Intent(ctx,PhoneCameraService::class.java)
@@ -135,6 +152,34 @@ class PhoneCameraService : Service() {
     private var session:CameraCaptureSession?=null
     private var reader:ImageReader?=null
     private var cadence=CameraCadence()
+    // Keep only the CPU awake while actively sending from a hidden activity.
+    // The existing frame watchdog renews this bounded lease. No extra timer,
+    // screen lock, background start or automatic capture after disconnect.
+    private var cpu: PowerManager.WakeLock?=null
+    private var leaseAt=0L
+    private fun releaseCpu() {
+        val lock=cpu ?: return
+        cpu=null
+        runCatching { if(lock.isHeld) lock.release() }
+    }
+    private fun syncPower() {
+        val current=request
+        if(Hub.uiVisible || current==null || current!==pending || current.lastFrameMs==0L ||
+            current.connection!==Hub.conn || !Hub.can("camera")) {
+            releaseCpu()
+            return
+        }
+        val now=SystemClock.elapsedRealtime()
+        if (cpu?.isHeld==true && now-leaseAt<120000L) return
+        runCatching {
+            val lock=cpu ?: getSystemService(PowerManager::class.java)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PocketLink:camera")
+                .apply { setReferenceCounted(false) }
+            lock.acquire(180000L)
+            cpu=lock
+            leaseAt=now
+        }.onFailure { releaseCpu() }
+    }
     @Volatile private var generation=0
     private val stalled = object : Runnable {
         override fun run() {
@@ -144,7 +189,10 @@ class PhoneCameraService : Service() {
             val elapsed = SystemClock.elapsedRealtime() - last
             if (last == 0L || elapsed >= 8000) {
                 fail("Нет кадров с камеры. Проверьте доступ к ней в Android и повторите запуск.")
-            } else Hub.main.postDelayed(this, 8000 - elapsed)
+            } else {
+                syncPower()
+                Hub.main.postDelayed(this, 8000 - elapsed)
+            }
         }
     }
     private val observer=object:Hub.Observer { override fun onHub(ev:String,data:Any?) {
@@ -152,6 +200,7 @@ class PhoneCameraService : Service() {
         if(current!==pending)return
         when {
             Hub.state!=Hub.State.ONLINE || Hub.conn !== current.connection -> finish("Связь с ПК прервалась. Камера остановлена.")
+            ev=="camera.visibility" -> syncPower()
             ev=="config" && (!Hub.can("camera") || !Modules.available(this@PhoneCameraService,"camera")) ->
                 finish(getString(R.string.camera_denied_pc))
             ev=="json" && data is org.json.JSONObject && data.optString("t")=="webcam.state" &&
@@ -164,7 +213,7 @@ class PhoneCameraService : Service() {
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int {
         if(intent?.action=="stop") {
             if(request!=null && request?.connection===Hub.conn) Hub.send("camera.stop")
-            finish("Камера остановлена")
+            finish("Камера остановлена", intentional=true)
             return START_NOT_STICKY
         }
         val ticket=pending
@@ -183,7 +232,15 @@ class PhoneCameraService : Service() {
         manager.createNotificationChannel(NotificationChannel("camera","Камера PocketLink",NotificationManager.IMPORTANCE_LOW))
         val open=PendingIntent.getActivity(this,3,Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE)
         val stop=PendingIntent.getService(this,4,Intent(this,PhoneCameraService::class.java).setAction("stop"),PendingIntent.FLAG_IMMUTABLE)
-        val notice=Notification.Builder(this,"camera").setSmallIcon(Notifier.smallIcon(this)).setLargeIcon(Notifier.brandIcon(this)).setContentTitle("Камера передаётся на ПК").setContentText("PocketLink использует камеру").setContentIntent(open).addAction(Notification.Action.Builder(0,"Остановить",stop).build()).setOngoing(true).build()
+        val notice=Notification.Builder(this,"camera")
+            .setSmallIcon(Notifier.smallIcon(this)).setLargeIcon(Notifier.brandIcon(this))
+            .setContentTitle("Камера передаётся на ПК")
+            .setContentText("Передача продолжается и при свёрнутом PocketLink")
+            .setContentIntent(open)
+            .addAction(Notification.Action.Builder(0,"Остановить",stop).build())
+            .setOngoing(true).setOnlyAlertOnce(true).setCategory(Notification.CATEGORY_SERVICE)
+            .apply { if (Build.VERSION.SDK_INT>=31) setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE) }
+            .build()
         try { if(Build.VERSION.SDK_INT>=30) startForeground(3,notice,ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA) else startForeground(3,notice) }
         catch(error:Exception){ fail("Android запретил запуск камеры. Откройте PocketLink на телефоне и нажмите запуск ещё раз.");return START_NOT_STICKY }
         closeCamera();cadence=CameraCadence();val current=++generation
@@ -227,6 +284,7 @@ class PhoneCameraService : Service() {
             val onSent: (Int) -> Unit = { sizeBytes ->
                 if (pending === ticket && ticket.sent(sizeBytes)) Hub.main.post {
                     if (current == generation && pending === ticket && Hub.conn === stream) {
+                        syncPower()
                         publish(label)
                         Hub.send("camera.state","running" to true,"message" to label)
                     }
@@ -286,14 +344,17 @@ class PhoneCameraService : Service() {
                     },Hub.main)
                     } catch(_: Exception) { fail("Не удалось открыть выбранную камеру. Попробуйте другую камеру или меньшее разрешение.") }
                 }
-                override fun onDisconnected(device:CameraDevice){device.close();if(current==generation && pending===ticket)fail("Камера отключилась")}
+                override fun onDisconnected(device:CameraDevice){device.close();if(current==generation && pending===ticket)fail("Android отключил камеру. Проверьте, не занята ли она другим приложением, и разрешите PocketLink работу в фоне.")}
                 override fun onError(device:CameraDevice,error:Int){device.close();if(current==generation && pending===ticket)fail(if(error==ERROR_CAMERA_IN_USE || error==ERROR_MAX_CAMERAS_IN_USE)"Камера занята другим приложением. Закройте его и повторите." else "Android сообщил об ошибке камеры: $error")}
             },Hub.main)
         } catch(error:Exception){ fail("Не удалось открыть камеру: "+(error.message ?: error.javaClass.simpleName)) }
         return START_NOT_STICKY
     }
-    private fun finish(reason:String) {
+    private fun finish(reason:String, intentional:Boolean=false) {
+        releaseCpu()
         if(request!=null && request===pending) {
+            if (!Hub.uiVisible && request?.displayOwner==null && !intentional)
+                interruptedPc=request?.pcId
             pending=null
             publish(reason)
             if (request?.connection===Hub.conn && Hub.state==Hub.State.ONLINE) Hub.send("camera.state","running" to false,"message" to reason)
@@ -314,6 +375,7 @@ class PhoneCameraService : Service() {
         finish(message)
     }
     private fun closeCamera(){
+        releaseCpu()
         Hub.main.removeCallbacks(stalled)
         generation++
         val oldReader = reader

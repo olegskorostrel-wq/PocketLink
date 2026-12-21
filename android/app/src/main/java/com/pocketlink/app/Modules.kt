@@ -26,7 +26,7 @@ object Modules {
         Spec("audio","Микшер","Приложения и выход звука",R.drawable.ic_device,true),
         Spec("desktop","Окна и состояние ПК","Мониторы и датчики",R.drawable.ic_display),
         Spec("mirror","Экран телефона","scrcpy через USB или Wi-Fi",R.drawable.ic_display),
-        Spec("camera","Веб-камера","Камера телефона для ПК",R.drawable.ic_camera,permissions="Камера Android",dependencies="Windows 11: компонент виртуальной камеры; Windows 10 не поддерживает прямую камеру"),
+        Spec("camera","Веб-камера","Камера телефона для ПК",R.drawable.ic_camera,permissions="Камера Android",dependencies="На Windows 10 x64 от версии 2004 нужен PocketLink для ПК 1.14.24 или новее и программа с поддержкой DirectShow. На Windows 10 и 11 установите компонент в разделе «Веб-камера» на ПК."),
         Spec("microphone","Микрофон","Голос и Push-to-Talk",R.drawable.ic_mic,permissions="Микрофон Android",dependencies="Windows: VB-CABLE"),
         Spec("bluetooth","Bluetooth","Пульт и геймпад",R.drawable.ic_pointer,permissions="Bluetooth Android"),
         Spec("nearby","Телефон ↔ телефон","Передача рядом без интернета",R.drawable.ic_folder,true))

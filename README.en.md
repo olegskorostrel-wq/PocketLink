@@ -4,7 +4,9 @@
 
 Control a Windows computer from Android, view its screen, share files across devices, or use your phone as a webcam and microphone. At home the devices just need a shared network. For access over mobile data you can host your own relay. Two Android devices can also share files without a PC.
 
-**[Download APK](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.25-preview/PocketLink.apk)** · **[Download for Windows](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.25-preview/PocketLink-Windows.zip)** · [All components and versions](#download) · [Pair your phone](docs/USER-GUIDE.en.md#start)
+**[Download APK](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.28-preview/PocketLink.apk)** · **[Download for Windows](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.28-preview/PocketLink-Windows.zip)** · [All components and versions](#download) · [Pair your phone](docs/USER-GUIDE.en.md#start)
+
+**[Phone webcam for Windows 10 and 11](docs/CAMERA.md#english)** · Up to 1080p at 30 fps, background streaming and a frame counter.
 
 **Use a phone and tablet with one PC at the same time.** [Pair another device](docs/USER-GUIDE.en.md#devices), [extend the desktop to your tablet](docs/USER-GUIDE.en.md#tablet) or press **Ctrl + Alt + M** in Windows to [mirror Android over USB](docs/USER-GUIDE.en.md#mirror).
 
@@ -17,17 +19,17 @@ Control a Windows computer from Android, view its screen, share files across dev
 <a id="download"></a>
 ## Download PocketLink
 
-Start with **PocketLink.apk** and **PocketLink-Windows.zip** from [the same release](https://github.com/olegskorostrel-wq/PocketLink/releases/tag/v1.16.25-preview). If you already use PocketLink, update both apps from Settings to keep your current pairing.
+Start with **PocketLink.apk** and **PocketLink-Windows.zip** from [the same release](https://github.com/olegskorostrel-wq/PocketLink/releases/tag/v1.16.28-preview). If you already use PocketLink, update both apps from Settings to keep your current pairing.
 
 | Download | What it is for |
 | --- | --- |
-| **[Android 1.16.25 · APK](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.25-preview/PocketLink.apk)** | Android 10 or later. GitHub preview channel, version code 56 |
-| **[Windows 1.14.23 · ZIP](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.25-preview/PocketLink-Windows.zip)** | Windows 10 (2004+) / 11 x64. Extract everything and run `PocketLink.exe` |
-| [Firefox 1.5.1 · XPI](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.25-preview/PocketLink-Firefox.xpi) | Mozilla-signed permanent YouTube extension for Firefox 142+ |
-| [Chrome and Yandex Browser 1.5.3 · ZIP](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.25-preview/PocketLink-Chrome-Yandex.zip) | Unpacked extension for Chrome 120+ and compatible Yandex Browser versions |
-| [PocketLink Camera 1.1](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.25-preview/PocketLink-Camera-1.1-component.zip) | Windows 11 virtual camera component. Try the in-app installer first |
-| [Server and guides · ZIP](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.25-preview/PocketLink-Wake-Helper-1.0.0-sources.zip) | Relay 1.3.1, Wake Helper 1.0.0, example service files and guides in both languages |
-| [SHA-256 checksums](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.25-preview/SHA256SUMS.txt) | One line per download for the six files above |
+| **[Android 1.16.28 · APK](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.28-preview/PocketLink.apk)** | Android 10 or later. GitHub preview channel, version code 56 |
+| **[Windows 1.14.26 · ZIP](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.28-preview/PocketLink-Windows.zip)** | Windows 10 (2004+) / 11 x64. Extract everything and run `PocketLink.exe` |
+| [Firefox 1.5.1 · XPI](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.28-preview/PocketLink-Firefox.xpi) | Mozilla-signed permanent YouTube extension for Firefox 142+ |
+| [Chrome and Yandex Browser 1.5.3 · ZIP](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.28-preview/PocketLink-Chrome-Yandex.zip) | Unpacked extension for Chrome 120+ and compatible Yandex Browser versions |
+| [PocketLink Camera 1.1](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.28-preview/PocketLink-Camera-1.1-component.zip) | Windows 11 virtual camera component. Try the in-app installer first |
+| [Server and guides · ZIP](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.28-preview/PocketLink-Wake-Helper-1.0.0-sources.zip) | Relay 1.3.1, Wake Helper 1.0.0, example service files and guides in both languages |
+| [SHA-256 checksums](https://github.com/olegskorostrel-wq/PocketLink/releases/download/v1.16.28-preview/SHA256SUMS.txt) | One line per download for the six files above |
 
 To verify a download, open PowerShell in its directory. Substitute the actual filename. Compare the output with the matching line in the checksum list and the asset digest on GitHub.
 
