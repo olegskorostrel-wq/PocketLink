@@ -104,6 +104,20 @@ async function player() {
   location.href='https://www.youtube.com/';
   assert.equal(context.state().playerReady,false,'no controls for homepage hover previews');
   await assert.rejects(context.execute({action:'toggle'}),/Откройте/);
+  // The v parameter on a search/home page does not identify a watch player.
+  for(const href of ['https://www.youtube.com/?v=abcdefghijk','https://www.youtube.com/results?search_query=x&v=abcdefghijk','https://www.youtube.com/playlist?list=x&v=abcdefghijk']){
+    location.href=href;
+    assert.equal(context.videoId(),'','a query parameter alone must not grant player identity');
+    const state=context.state();
+    assert.equal(state.playerReady,false);
+    assert.equal(state.canTheater,false);
+    await assert.rejects(context.execute({action:'toggle'}),/Откройте/);
+    await assert.rejects(context.execute({action:'theater'}),/Откройте/);
+  }
+  location.href='https://www.youtube.com/shorts/abcdefghijk?v=12345678901';
+  assert.equal(context.videoId(),'abcdefghijk','Shorts use the path, not an unrelated query parameter');
+  location.href='https://www.youtube.com/live/abcdefghijk?v=12345678901';
+  assert.equal(context.videoId(),'abcdefghijk','live video identity comes from its path');
   console.log('PASS VOD, live, ad, disabled controls, stale player, Shorts, homepage, audio limits, playback denial and idempotent controls');
 }
 

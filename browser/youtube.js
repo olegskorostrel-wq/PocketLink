@@ -3,7 +3,9 @@ const api = typeof browser !== 'undefined' ? browser : chrome;
 let qualityChoices=[],qualityVideo='',qualityRequested='',qualityRevision=0,qualityToken='';
 function videoId() {
   const url = new URL(location.href);
-  const candidate = url.searchParams.get('v') || /^\/(?:shorts|live)\/([a-zA-Z0-9_-]{11})(?:\/|$)/.exec(url.pathname)?.[1] || '';
+  if (url.origin !== 'https://www.youtube.com') return '';
+  const candidate = url.pathname === '/watch' ? url.searchParams.get('v') || '' :
+    /^\/(?:shorts|live)\/([a-zA-Z0-9_-]{11})(?:\/|$)/.exec(url.pathname)?.[1] || '';
   return /^[a-zA-Z0-9_-]{11}$/.test(candidate) ? candidate : '';
 }
 function playerVideo() {
@@ -106,20 +108,20 @@ function state() {
   const video = playerVideo();
   observeCompletion(video);
   if(qualityVideo!==videoId()){qualityChoices=[];qualityRequested='';qualityToken='';qualityVideo=videoId();}
-  const like=likeButton(),likeSupported=Boolean(like&&!like.disabled&&['true','false'].includes(like.getAttribute('aria-pressed'))&&!isAd());
+  const like=likeButton(),likeSupported=Boolean(video&&like&&!like.disabled&&['true','false'].includes(like.getAttribute('aria-pressed'))&&!isAd());
   const captions = control('.ytp-subtitles-button');
   const ready = Boolean(video && !video.error && video.readyState !== 0);
   if (!video?.paused || playDenied !== playbackId) playDenied = '';
   return {
     playbackId,finished,
     playerReady:ready,
-    canNext:available(control('.ytp-next-button')),
-    canPrevious:available(control('.ytp-prev-button')),
-    canCaption:available(captions),
+    canNext:Boolean(video)&&available(control('.ytp-next-button')),
+    canPrevious:Boolean(video)&&available(control('.ytp-prev-button')),
+    canCaption:Boolean(video)&&available(captions),
     captionsOn:captions?.getAttribute('aria-pressed') === 'true',
-    canTheater:available(control('.ytp-size-button')),
+    canTheater:Boolean(video)&&available(control('.ytp-size-button')),
     theaterOn:Boolean(document.querySelector('ytd-watch-flexy[theater]')),
-    canFullscreen:available(control('.ytp-fullscreen-button')),
+    canFullscreen:Boolean(video)&&available(control('.ytp-fullscreen-button')),
     fullscreenOn:Boolean(document.fullscreenElement),
     error:video?.error ? 'Не удалось воспроизвести ролик. Проверьте сообщение YouTube на ПК.' :
       playDenied ? explainError({name:'NotAllowedError'}) : '',
@@ -210,7 +212,9 @@ async function execute(command) {
       throw new Error('Видео изменилось или выбрана другая вкладка. Проверьте пульт и повторите действие.');
     if (Number.isFinite(command.expires) && command.expires < Date.now()) throw new Error('Время команды истекло. Повторите действие.');
   }
-  if ((!video || video.readyState === 0) && ['toggle', 'seek', 'volume', 'rate', 'mute'].includes(command.action)) throw new Error('Откройте видео на ПК и дождитесь загрузки плеера');
+  if ((!video || video.readyState === 0) && ['toggle', 'seek', 'volume', 'rate', 'mute', 'next', 'previous', 'captions',
+      'theater', 'fullscreen', 'quality.get', 'quality.set', 'like.set'].includes(command.action))
+    throw new Error('Откройте видео на ПК и дождитесь загрузки плеера');
   if (typeof command.target === 'boolean') {
     // Don't undo a change already made on the PC between the poll and the tap.
     const field = {toggle:'paused',mute:'muted',theater:'theaterOn',captions:'captionsOn',
