@@ -35,12 +35,17 @@ object RemoteScreenQa {
         val mouse=LinkedBlockingQueue<JSONObject>()
         val padMode=cfg.optBoolean("touchpad")
         val video=AtomicInteger()
+        val patches=AtomicInteger()
         val starts=AtomicInteger()
         val geometry=java.util.concurrent.ConcurrentSkipListSet<Int>()
         val lastWidth=AtomicInteger()
         val tagged=AtomicInteger()
         val rawJpeg=AtomicInteger()
         val times=mutableListOf<Long>()
+        var textAt=0L
+        var lastText=0L
+        var details: String?=null
+        var supportsText=false
         val auto=Prefs.autoConnect
         val control=Prefs.screenControl
         val previousPad=Prefs.screenTouchpad
@@ -63,13 +68,17 @@ object RemoteScreenQa {
             override fun onAuthFailed(reason:Int) { states.offer("rejected") }
             override fun onClipboard(text:String) {}
             override fun onJson(msg:JSONObject) {
-                if(msg.optString("t")=="screen.info") starts.incrementAndGet()
+                if(msg.optString("t")=="screen.info") {
+                    starts.incrementAndGet()
+                    supportsText=msg.optInt("textWidth")>0
+                }
                 if(msg.optString("t")=="qa.tap") taps.offer(msg)
                 else if (msg.optString("t") in listOf("qa.move","qa.button")) mouse.offer(msg)
                 else Hub.emit("json",msg)
             }
             override fun onScreen(jpeg:ByteArray) { rawJpeg.incrementAndGet(); Hub.emit("screen",jpeg) }
             override fun onScreenVideo(packet:ByteArray) {
+                if(packet.size>16 && packet[12].toInt()==TabletFrames.PATCH) patches.incrementAndGet()
                 if(packet.size>16 && packet[12].toInt()==TabletFrames.AVC) {
                     val w=java.nio.ByteBuffer.wrap(packet).getShort(13).toInt()
                     geometry.add(w)
@@ -118,6 +127,12 @@ object RemoteScreenQa {
                 if (padMode && !Prefs.screenTouchpad) tree.filterIsInstance<TextView>().first { it.text.toString()=="Тачпад" }.performClick()
                 val ready=display.onFrameReady!!
                 display.onFrameReady={ time -> ready(time); synchronized(times){times.add(now())} }
+                val textReady=display.onTextReady!!
+                display.onTextReady={ time ->
+                    textReady(time)
+                    lastText=now()
+                    if(textAt==0L && display.textLayer.size!=null) textAt=lastText
+                }
             }
             runner.waitForIdleSync()
             val started=now()
@@ -130,27 +145,72 @@ object RemoteScreenQa {
                     android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
             }
             Thread.sleep((seconds*1000L-(now()-started)).coerceAtLeast(0))
+            ui { details=display.textLayer.size }
             val observed=synchronized(times){ times.toList() }
             val stop=now()
             val gaps=observed.zipWithNext { a,b-> b-a }.sorted()
             val warmed=observed.count{it>=started+2000}
             report+="STATS shown=${observed.size} fpsAfter2s=${warmed*1000.0/(stop-started-2000)} firstMs=${observed.firstOrNull()?.minus(started)} gapP95=${gaps.getOrNull((gaps.size*.95).toInt())} avc=${video.get()} tagged=${tagged.get()} plain=${rawJpeg.get()}"
             report+="STATS widths=$geometry current=${lastWidth.get()} starts=${starts.get()} last5s=${observed.count { it>stop-5000 }/5.0} fps"
+            report+="STATS textSupport=$supportsText textSize=$details textMs=${if(textAt==0L)0 else textAt-started} patches=${patches.get()}"
             val bitmap=runner.uiAutomation.takeScreenshot()
             File(dir,"screen.png").outputStream().use{bitmap.compress(Bitmap.CompressFormat.PNG,100,it)}
             bitmap.recycle()
-            check(observed.size>=4 && observed.last()>stop-2400) { "No continuing image" }
+            check(observed.isNotEmpty() && maxOf(observed.last(),lastText)>stop-2400) { "No continuing image" }
+            if(cfg.optBoolean("still") && supportsText && video.get()>0) {
+                val size = if(cfg.optBoolean("qhd")) "2560 × 1440" else "1920 × 1080"
+                check(details==size && lastText>textAt) { "Expected full stationary document and heartbeat" }
+                report+="PASS native stationary document and heartbeat"
+                if(cfg.optBoolean("blink")) check(patches.get()>=3) { "Caret not updated in place" }
+            } else check(observed.size>=4) { "Too few video frames" }
             when {
                 cfg.optBoolean("legacy") -> check(rawJpeg.get()>0 && tagged.get()==0) { "No legacy JPEG" }
                 cfg.optBoolean("videoFailure") -> check(starts.get()==2 && video.get()>=3 && tagged.get()>video.get()+4) { "No recovery" }
                 cfg.optBoolean("forceJpeg") -> check(tagged.get()>0 && video.get()==0) { "No tagged JPEG" }
-                else -> check(video.get()>=4 && starts.get()==1) { "AVC decoder did not continue" }
+                else -> check(video.get()>=(if (details!=null) 1 else 4) && starts.get()==1) { "AVC decoder did not continue" }
             }
             if(cfg.optInt("dropToKiB")>0) check(geometry.size>=2 && observed.count{it>stop-5000}>=25) { "No quality adaptation" }
             if(cfg.optBoolean("recover")) check(lastWidth.get()>geometry.first()) { "No recovery of resolution" }
             if(cfg.optBoolean("baseline")) check(starts.get()==2) { "Legacy must retune just once" }
             if(cfg.optBoolean("still")) check(observed.size<=seconds+7) { "Idle screen sent excessive frames" }
             report+="PASS display continues"
+            val streamsBeforeInput = starts.get()
+            fun zoomButton(name: String) = views(page.root).single { it.contentDescription == name && it.isShown }
+            if (cfg.optBoolean("readText")) {
+                var original=0f
+                ui {
+                    original = display.picture.width()
+                    zoomButton("Увеличить текст").performClick()
+                }
+                Thread.sleep(250)
+                ui {
+                    check(display.picture.width() >= original * 1.99f)
+                    check(display.navigator.isShown && display.navigator.width>0)
+                    check(zoomButton("Весь экран").isShown)
+                }
+                val zoom=runner.uiAutomation.takeScreenshot()
+                File(dir,"zoom.png").outputStream().use{zoom.compress(Bitmap.CompressFormat.PNG,100,it)}
+                zoom.recycle()
+                fun dragMap(x:Float) {
+                    ui {
+                        val v=display.navigator
+                        val start=SystemClock.uptimeMillis()
+                        for (action in 0..1) {
+                            val e=MotionEvent.obtain(start,start+action*24L,action,v.width*x,v.height/2f,0)
+                            try { v.dispatchTouchEvent(e) } finally { e.recycle() }
+                        }
+                    }
+                    Thread.sleep(165)
+                }
+                dragMap(.01f)
+                ui { check(abs(display.picture.left)<1f) { "left edge" } }
+                dragMap(.99f)
+                ui { check(abs(display.picture.right-display.width)<1f) { "right edge" } }
+                dragMap(.5f)
+                ui { check(abs(display.picture.centerX()-display.width/2f)<1f) }
+                check(taps.isEmpty() && mouse.isEmpty())
+                report+="PASS zoom and pan to both edges without mouse input"
+            }
             val at=now()
             fun pointer(t:Long, dt:Long, action:Int, x:Float) {
                 val event=MotionEvent.obtain(t,t+dt,action,display.width*x,display.height/2f,0)
@@ -173,7 +233,7 @@ object RemoteScreenQa {
                     val data=mouse.poll(4,TimeUnit.SECONDS)?:error("No mouse click")
                     check(data.getString("t")=="qa.button" && data.getInt("key")==0 && data.getInt("down")==value)
                 }
-                check(taps.isEmpty() && starts.get()==1)
+                check(taps.isEmpty() && starts.get()==streamsBeforeInput)
                 report+="PASS touchpad move and click on the visible video, no absolute input, echo ${now()-at} ms"
             } else {
                 ui {
@@ -185,6 +245,7 @@ object RemoteScreenQa {
                 check(abs(tap.getDouble("x")-.5)<.01 && abs(tap.getDouble("y")-.5)<.01)
                 report+="PASS tap to echo ${now()-at} ms"
             }
+            check(starts.get()==streamsBeforeInput) { "Input restarted the stream" }
             if(cfg.optBoolean("showStats")) {
                 ui { page.openSettings() }
                 Thread.sleep(800)
@@ -193,6 +254,22 @@ object RemoteScreenQa {
                 info.recycle()
                 runner.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
                 runner.waitForIdleSync()
+            }
+            if(cfg.optBoolean("resumeVideo")) {
+                val prior=video.get()
+                val resume=now()
+                connection.sendJson(JSONObject().put("t","qa.resume"))
+                while(now()-resume < 4000 && (video.get()<prior+4 || synchronized(times) { times.last() < resume })) Thread.sleep(25)
+                ui { check(display.textLayer.size==null && !display.textLayer.refining) { "Stale text over moving image" } }
+                check(starts.get()==1 && video.get()>=prior+4 && synchronized(times){times.last()>resume}) { "No resumed motion" }
+                report+="PASS video after text in one stream, first displayed in ${synchronized(times){times.first{it>resume}}-resume} ms"
+            }
+            if(cfg.optBoolean("readText")) {
+                ui { zoomButton("Весь экран").performClick() }
+                Thread.sleep(170)
+                ui { check(!display.navigator.isShown && display.picture.width() <= display.width+1f) }
+                check(mouse.isEmpty() && taps.isEmpty())
+                report+="PASS fit screen restored"
             }
             ui { toggle.performClick() }
             Thread.sleep(800)

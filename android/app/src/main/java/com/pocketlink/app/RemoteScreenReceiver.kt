@@ -11,11 +11,12 @@ import java.util.ArrayDeque
 internal class RemoteScreenReceiver(
     val id: Long,
     private val fps: Int,
+    textWidth: Int,
     private val view: PcScreenView,
     private val send: (JSONObject) -> Unit,
     private val retryJpeg: () -> Unit
 ) : TextureView.SurfaceTextureListener, AutoCloseable {
-    private val frames = TabletFrames(id, remoteScreen = true)
+    private val frames = TabletFrames(id, remoteScreen = true, textWidth = textWidth)
     private val waiting = ArrayDeque<TabletFrames.Frame>()
     private var decoder: TabletDecoder? = null
     private var ready = false
@@ -64,6 +65,11 @@ internal class RemoteScreenReceiver(
         if (closed || retrying) return
         try {
             val frame = frames.accept(packet) ?: return
+            if (frame.codec in TabletFrames.STRIP..TabletFrames.PATCH) {
+                require(usingVideo)
+                view.textLayer.receive(frame, { confirm(it, text = true) }, ::fallback)
+                return
+            }
             if (frame.sequence == 1 && infoAt > 0) transferMs = SystemClock.elapsedRealtime() - infoAt
             // Only the first JPEG may be a quick preview before a new AVC chain.
             if (codec == 0 || (frame.sequence == 2 && codec == TabletFrames.JPEG && frame.codec == TabletFrames.AVC)) {
@@ -78,6 +84,7 @@ internal class RemoteScreenReceiver(
                 val sequence = frame.sequence
                 view.push(frame.data) { confirm(sequence) }
             } else {
+                view.textLayer.clear()
                 view.videoSize(frame.w,frame.h)
                 val output = decoder
                 if (output != null) output.offer(frame)
@@ -89,10 +96,11 @@ internal class RemoteScreenReceiver(
         } catch (_: IllegalArgumentException) { fallback() }
     }
 
-    private fun confirm(sequence: Int) {
+    private fun confirm(sequence: Int, text: Boolean = false) {
         if (closed || retrying || sequence <= confirmed) return
         confirmed = sequence
-        if (usingVideo) view.onFrameReady?.invoke(SystemClock.elapsedRealtime())
+        if (text) view.onTextReady?.invoke(SystemClock.elapsedRealtime())
+        else if (usingVideo) view.onFrameReady?.invoke(SystemClock.elapsedRealtime())
         val ack = JSONObject().put("t","screen.presented").put("streamId",id).put("seq",sequence)
         if (sequence == 1) ack.put("transferMs",transferMs)
         send(ack)

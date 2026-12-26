@@ -12,8 +12,8 @@ android {
         minSdk = 29
         targetSdk = 35
         testInstrumentationRunner = "com.pocketlink.app.qa.QaRunner"
-        versionCode = 61
-        versionName = "1.16.30-dev"
+        versionCode = 62
+        versionName = "1.16.31-dev"
     }
 
     // Instrumentation must compile against the same Kotlin variant as its target.

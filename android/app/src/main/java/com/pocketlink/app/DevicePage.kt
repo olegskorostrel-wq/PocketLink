@@ -272,14 +272,7 @@ class DevicePage(act: MainActivity, internal val destination: String = "") : Pag
                 .setPositiveButton("Готово", null).show()
         }, lp(t = 8, ctx = act))
         controls.addView(actionRow(act, "Качество экрана ПК", "Чёткость и скорость трансляции") {
-            val options = arrayOf("Экономный · 1280 px, 8 кадров/с", "Чёткий текст · 1920 px, 12 кадров/с", "Максимальная детализация · 2560 px, 15 кадров/с", "Плавность · 1280 px, до 30 кадров/с")
-            AlertDialog.Builder(act).setTitle("Качество экрана")
-                .setItems(options) { _, index ->
-                    Prefs.screenWidth = intArrayOf(1280, 1920, 2560, 1280)[index]
-                    Prefs.screenQuality = intArrayOf(60, 80, 88, 75)[index]
-                    Prefs.screenFps = intArrayOf(8, 12, 15, 30)[index]
-                    Hub.toast("Применится при следующем запуске экрана")
-                }.show()
+            FunctionSettings.chooseScreenQuality(act) { Hub.toast("Применится при следующем запуске экрана") }
         }, lp(t = 8, ctx = act))
         controls.addView(switchRow(act, "Касания управляют ПК", "Выключи для просмотра без случайных кликов", Prefs.screenControl) { Prefs.screenControl = it })
         body.addView(fold("Пульт и экран", controls, false, "Кнопки громкости, тачпад и качество экрана"), lp(t = 8, ctx = act))

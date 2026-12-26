@@ -33,6 +33,10 @@ class PcScreenView(context: Context) : FrameLayout(context) {
     private var jpegDrawn: (() -> Unit)? = null
     private var latest: Pair<ByteArray, (() -> Unit)?>? = null
     private val dst = RectF()
+    internal val picture: RectF get() = dst
+    internal val navigator = ScreenViewport(this)
+    internal var onZoom: (Boolean) -> Unit = {}
+    internal var sourceWidth = 0
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
     // At most one live display. Do not retain a decoder thread on every return to this page.
     private companion object {
@@ -40,6 +44,8 @@ class PcScreenView(context: Context) : FrameLayout(context) {
     }
     private val busy = AtomicBoolean(false)
     var onFrameReady: ((Long) -> Unit)? = null
+    internal var onTextReady: ((Long) -> Unit)? = null
+    internal val textLayer = RemoteTextLayer(this, decoder)
     internal val imageSize get() = if (video != null) "$videoWidth × $videoHeight" else bmp?.let { "${it.width} × ${it.height}" }
 
     private var generation = 0
@@ -49,6 +55,37 @@ class PcScreenView(context: Context) : FrameLayout(context) {
     private var editorPoint: Pair<Float,Float>? = null
     private var savedViewport: Triple<Float,Float,Float>? = null
 
+    private fun setZoom(value: Float) {
+        val enlarged = zoom > 1f
+        zoom = value.coerceIn(1f, 5f)
+        if (enlarged != (zoom > 1f)) {
+            navigator.visibility = if (zoom > 1f) View.VISIBLE else View.GONE
+            onZoom(zoom > 1f)
+        }
+        invalidate()
+    }
+
+    internal fun toggleReading(point: Pair<Float,Float>?) {
+        if (dst.isEmpty || savedViewport != null) return
+        if (zoom > 1f) {
+            setZoom(1f)
+            offsetX = 0f
+            offsetY = 0f
+            return
+        }
+        val pixels = sourceWidth.takeIf { it > 0 } ?: (bmp?.width ?: videoWidth)
+        setZoom(maxOf(2f,pixels * 1.25f / dst.width()))
+        offsetX = (0.5f - (point?.first ?: 0.5f)) * dst.width() * zoom
+        offsetY = (0.5f - (point?.second ?: 0.5f)) * dst.height() * zoom
+    }
+
+    internal fun moveTo(x: Float, y: Float) {
+        if (zoom <= 1f || savedViewport != null) return
+        offsetX = (0.5f - x) * dst.width()
+        offsetY = (0.5f - y) * dst.height()
+        invalidate()
+    }
+
     fun focusEditor(point: Pair<Float,Float>?) {
         if (savedViewport == null) savedViewport = Triple(zoom, offsetX, offsetY)
         editorPoint = point ?: (0.5f to 0.5f)
@@ -56,7 +93,7 @@ class PcScreenView(context: Context) : FrameLayout(context) {
     }
 
     fun restoreViewport() {
-        savedViewport?.let { (scale,x,y) -> zoom = scale; offsetX = x; offsetY = y }
+        savedViewport?.let { (scale,x,y) -> setZoom(scale); offsetX = x; offsetY = y }
         savedViewport = null
         editorPoint = null
         invalidate()
@@ -67,6 +104,7 @@ class PcScreenView(context: Context) : FrameLayout(context) {
     private var previousY = 0f
 
     fun clear() {
+        textLayer.clear()
         generation++
         latest = null
         jpegDrawn = null
@@ -80,7 +118,8 @@ class PcScreenView(context: Context) : FrameLayout(context) {
         cancelTouches()
         bmp = null
         dst.setEmpty()
-        zoom = 1f
+        setZoom(1f)
+        sourceWidth = 0
         offsetX = 0f
         offsetY = 0f
         invalidate()
@@ -166,6 +205,7 @@ class PcScreenView(context: Context) : FrameLayout(context) {
         offsetX = offsetX.coerceIn(-maxOf(0f, (w - width) / 2), maxOf(0f, (w - width) / 2))
         offsetY = offsetY.coerceIn(-maxOf(0f, (h - height) / 2), maxOf(0f, (h - height) / 2))
         dst.set((width - w) / 2 + offsetX, (height - h) / 2 + offsetY, (width + w) / 2 + offsetX, (height + h) / 2 + offsetY)
+        if (zoom > 1f) navigator.invalidate()
         video?.let {
             it.scaleX = w / width
             it.scaleY = h / height
@@ -186,6 +226,11 @@ class PcScreenView(context: Context) : FrameLayout(context) {
         }
     }
 
+    override fun dispatchDraw(canvas: Canvas) {
+        super.dispatchDraw(canvas)
+        textLayer.draw(canvas,dst)
+    }
+
     private fun norm(e: MotionEvent): Pair<Float, Float>? {
         if ((bmp == null && video == null) || dst.width() <= 0 || dst.height() <= 0) return null
         val x = (e.x - dst.left) / dst.width()
@@ -204,8 +249,12 @@ class PcScreenView(context: Context) : FrameLayout(context) {
 
     private val scaler = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScale(detector: ScaleGestureDetector): Boolean {
-            zoom = (zoom * detector.scaleFactor).coerceIn(1f, 5f)
-            invalidate()
+            val before = zoom
+            setZoom(zoom * detector.scaleFactor)
+            // Keep the content under the fingers in place while changing scale.
+            val ratio = zoom / before
+            offsetX = offsetX * ratio + (previousX - width/2f) * (1f - ratio)
+            offsetY = offsetY * ratio + (previousY - height/2f) * (1f - ratio)
             return true
         }
     }).apply { isQuickScaleEnabled = false }
@@ -242,6 +291,7 @@ class ScreenPage(act: MainActivity) : Page(act) {
     private var receiver: RemoteScreenReceiver? = null
     private var videoRequested = false
     private var negotiated = false
+    private var needsTextUpdate = false
     private val presented = java.util.ArrayDeque<Long>()
     private var tapId = 0L
     private var lastTap: Pair<Float,Float>? = null
@@ -273,6 +323,7 @@ class ScreenPage(act: MainActivity) : Page(act) {
     private lateinit var manual: View
     private lateinit var dock: View
     private lateinit var dockKeyboard: View
+    private lateinit var magnify: android.widget.ImageView
     private lateinit var dockMode: android.widget.ImageView
     private lateinit var idle: View
     private lateinit var introIcon: View
@@ -377,6 +428,7 @@ class ScreenPage(act: MainActivity) : Page(act) {
     override val hasSettings = true
     private fun streamInfo(): String? {
         if (!running || target?.viaRelay != true) return null
+        view.textLayer.size?.let { return "Вне дома · чёткий текст\n$it · передаются только изменения" }
         val size = view.imageSize ?: return "Вне дома · жду изображение"
         val codec = if (receiver?.usingVideo == true) "H.264" else "JPEG"
         val now = android.os.SystemClock.elapsedRealtime()
@@ -390,7 +442,12 @@ class ScreenPage(act: MainActivity) : Page(act) {
             else -> "кадров"
         }
         val rate = if (elapsed < 1000) "" else " · $fps $unit/с"
-        val hint = if (!negotiated && videoRequested) "\nДля H.264 обновите PocketLink на ПК." else ""
+        val hint = when {
+            view.textLayer.refining -> "\nПовышаю чёткость текста…"
+            !negotiated && videoRequested -> "\nДля H.264 обновите PocketLink на ПК."
+            needsTextUpdate && receiver?.usingVideo == true -> "\nДля чёткого текста обновите PocketLink на ПК до 1.14.28 или новее."
+            else -> ""
+        }
         return "Вне дома · $codec\n$size$rate$hint"
     }
 
@@ -448,7 +505,8 @@ class ScreenPage(act: MainActivity) : Page(act) {
         dockKeyboard.visibility = if (input && full) View.VISIBLE else View.GONE
         dockMode.setImageResource(when (modeIndex) { 2 -> R.drawable.ic_touchpad; 1 -> R.drawable.ic_pointer; else -> R.drawable.ic_display })
         dockMode.contentDescription = "Режим управления · ${modeNames[modeIndex]}"
-        dock.visibility = if (allowed && full && running && fresh() && typing.visibility != View.VISIBLE) View.VISIBLE else View.GONE
+        dockMode.visibility = if (allowed && full) View.VISIBLE else View.GONE
+        dock.visibility = if (running && fresh() && typing.visibility != View.VISIBLE) View.VISIBLE else View.GONE
         val label = when {
             !running || lastFrame == 0L -> ""
             !fresh() -> "Нет кадров"
@@ -468,7 +526,18 @@ class ScreenPage(act: MainActivity) : Page(act) {
         }
         dockMode = iconBtn(act,R.drawable.ic_touchpad,48,T.accent,T.panel2) { chooseInput() }
         group.addView(dockKeyboard,lp(act.dp(48),act.dp(48),r=5,ctx=act))
-        group.addView(dockMode)
+        group.addView(dockMode,lp(act.dp(48),act.dp(48),r=5,ctx=act))
+        group.addView(view.navigator,lp(act.dp(88),act.dp(48),r=5,ctx=act))
+        magnify = iconBtn(act,R.drawable.ic_screen_zoom_in,48,T.accent,T.panel2) {
+            cancelPointer()
+            view.toggleReading(lastTap)
+        }
+        view.onZoom = { enlarged ->
+            magnify.setImageResource(if (enlarged) R.drawable.ic_screen_zoom_fit else R.drawable.ic_screen_zoom_in)
+            magnify.contentDescription = if (enlarged) "Весь экран" else "Увеличить текст"
+        }
+        view.onZoom(false)
+        group.addView(magnify)
         group.visibility = View.GONE
         val slop = android.view.ViewConfiguration.get(act).scaledTouchSlop
         var startX = 0f
@@ -511,6 +580,7 @@ class ScreenPage(act: MainActivity) : Page(act) {
         }
         dockKeyboard.setOnTouchListener(handler)
         dockMode.setOnTouchListener(handler)
+        magnify.setOnTouchListener(handler)
         return group
     }
 
@@ -587,6 +657,15 @@ class ScreenPage(act: MainActivity) : Page(act) {
         }
         r.addView(typing)
         view.onTap = ::tapped
+        view.onTextReady = { receivedAt ->
+            val restore = !fresh()
+            lastFrame = receivedAt
+            if (restore) {
+                idle.visibility = View.GONE
+                updateInput()
+                act.pointerRecovered("stale")
+            }
+        }
         view.onFrameReady = { receivedAt ->
             val restore = lastFrame == 0L || !fresh()
             lastFrame = receivedAt
@@ -631,7 +710,15 @@ class ScreenPage(act: MainActivity) : Page(act) {
             val connection = target ?: return
             videoRequested = allowVideo && view.isHardwareAccelerated
             val videoFps = minOf(net.videoFps, Prefs.screenFps)
-            receiver = RemoteScreenReceiver(id, videoFps, view, { message ->
+            // The traffic limit still applies while refining a stationary frame.
+            val textWidth = when {
+                !videoRequested || Prefs.screenWidth < 1920 || Prefs.screenFps > 15 -> 0
+                net.screenKiB < 640 -> 1920
+                else -> 2560
+            }
+            needsTextUpdate = textWidth > 0
+            if (textWidth > 0) request.put("textWidth",textWidth)
+            receiver = RemoteScreenReceiver(id, videoFps, textWidth, view, { message ->
                 if (running && target === connection && Hub.conn === connection) connection.sendJson(message)
             }, ::retryJpeg)
             request.put("budgetKiB",net.screenKiB).put("streamId",id).put("avc",videoRequested)
@@ -657,6 +744,7 @@ class ScreenPage(act: MainActivity) : Page(act) {
         receiver = null
         videoRequested = false
         negotiated = false
+        needsTextUpdate = false
         presented.clear()
         act.pointerRecovered("stale")
         hideKeyboard()
@@ -681,9 +769,14 @@ class ScreenPage(act: MainActivity) : Page(act) {
         when (ev) {
             "json" -> {
                 val message = data as? JSONObject ?: return
+                if (message.optString("t") == "screen.info" && running && target === Hub.conn &&
+                    (!message.has("streamId") || message.optLong("streamId") == (receiver?.id ?: 0L))) {
+                    view.sourceWidth = message.optInt("w").coerceIn(0,8192)
+                }
                 if (message.optString("t") == "screen.info" && running && receiver != null) {
                     if (message.optLong("streamId") == receiver?.id) {
                         negotiated = true
+                        if (message.optInt("textWidth") > 0) needsTextUpdate = false
                         receiver?.receivedInfo(legacy = false)
                     } else if (!negotiated && !message.has("streamId")) receiver?.receivedInfo(legacy = true)
                 }

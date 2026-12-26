@@ -4,7 +4,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /** Ordered fragments live inside the existing, authenticated PocketLink frames. */
-internal class TabletFrames(private val id: Long, private val remoteScreen: Boolean = false) {
+internal class TabletFrames(private val id: Long, private val remoteScreen: Boolean = false, private val textWidth: Int = 0) {
     data class Frame(val sequence: Int, val codec: Int, val w: Int, val h: Int, val data: ByteArray)
 
     private var expected = 1
@@ -21,7 +21,10 @@ internal class TabletFrames(private val id: Long, private val remoteScreen: Bool
         val height = buffer.short.toInt()
         val start = buffer.int
         val total = buffer.int
-        require(sequence == expected && codec in JPEG..AVC)
+        require(sequence == expected && (codec in JPEG..AVC ||
+            (remoteScreen && textWidth > 0 && width <= textWidth && codec in STRIP..PATCH)))
+        if (codec == UNCHANGED) require(total == 4)
+        if (codec == PATCH) require(total in 9..(24 * 1024))
         val minEdge = if (remoteScreen) 2 else 480
         val maxBytes = if (remoteScreen) 2 * 1024 * 1024 else MAX_SIZE
         require(width in minEdge..2560 && height in minEdge..2560 && width * height <= 4096000)
@@ -42,6 +45,10 @@ internal class TabletFrames(private val id: Long, private val remoteScreen: Bool
     companion object {
         const val JPEG = 1
         const val AVC = 2
+        // Only negotiated over 0x74, never interpreted by the tablet decoder.
+        const val STRIP = 3
+        const val UNCHANGED = 4
+        const val PATCH = 5
         const val HEADER = 25
         const val MAX_SIZE = 8 * 1024 * 1024
 
