@@ -33,7 +33,10 @@ internal object NearbyProtocol {
             bytes += length
             position += units
         }
-        return result.toString().trimEnd()+suffix
+        // Truncation can leave only dots and spaces even if the original name was valid.
+        // Keep the wire name safe and consistent when the receiver normalizes it again.
+        val normalized = result.toString().trimEnd()+suffix
+        return normalized.takeUnless { it.isBlank() || it=="." || it==".." } ?: "file"
     }
 
     fun entries(array: JSONArray): List<Entry> {

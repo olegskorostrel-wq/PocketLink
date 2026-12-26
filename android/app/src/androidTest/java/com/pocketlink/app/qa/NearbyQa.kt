@@ -78,6 +78,14 @@ object NearbyQa {
             check(String(normalized.toByteArray())==normalized)
             check(NearbyProtocol.entries(JSONArray(listOf(e.copy(name="..").json()))).single().name=="file")
         }
+        test("truncation cannot turn an ordinary name into a dot-only wire name") {
+            for (raw in listOf("."+" ".repeat(200)+"a", ".."+" ".repeat(200)+"a")) {
+                val name = NearbyProtocol.fileName(raw)
+                check(name=="file")
+                val entry = NearbyProtocol.Entry("5".repeat(32), name, 42L, "4".repeat(64))
+                check(NearbyProtocol.entries(JSONArray(listOf(entry.json()))).single().name==name)
+            }
+        }
         test("old names and offsets resume and cancelled verification keeps the partial") {
             val name="я".repeat(165)+".jpeg"
             val i=item(70000)
