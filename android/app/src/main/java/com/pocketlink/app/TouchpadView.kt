@@ -21,7 +21,7 @@ import kotlin.math.min
  * тап и сразу прижать палец или удержать два пальца = перетаскивание.
  * Удержание одного пальца у края продолжает движение, в том числе при перетаскивании.
  */
-class TouchpadView(context: Context) : View(context) {
+class TouchpadView(context: Context, private val overScreen: Boolean = false) : View(context) {
 
     interface Callbacks {
         fun beginGesture(): Boolean = true
@@ -207,6 +207,15 @@ class TouchpadView(context: Context) : View(context) {
     }
 
     override fun onDraw(canvas: Canvas) {
+        if (overScreen) {
+            if (atEdge) drawEdge(canvas)
+            if (dragging) {
+                border.color = T.accent
+                val d = border.strokeWidth / 2f
+                canvas.drawRect(d, d, width - d, height - d, border)
+            }
+            return
+        }
         surface.color = T.panel
         border.color = if (tracking) T.accent else T.line
         val radius = 22f * density

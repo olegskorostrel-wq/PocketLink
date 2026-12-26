@@ -109,7 +109,8 @@ internal class RemoteScreenReceiver(
 
     override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
         val output = decoder ?: return
-        confirm(TabletFrames.presented(surface.timestamp,fps,output.released))
+        val presented = TabletFrames.presented(surface.timestamp,fps,output.released)
+        Hub.main.post { confirm(presented) }
     }
 
     override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) = Unit

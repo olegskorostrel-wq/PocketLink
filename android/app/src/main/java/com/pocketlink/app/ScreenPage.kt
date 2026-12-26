@@ -77,16 +77,20 @@ class PcScreenView(context: Context) : FrameLayout(context) {
         video = null
         videoWidth = 0
         videoHeight = 0
-        val now = android.os.SystemClock.uptimeMillis()
-        val cancel = MotionEvent.obtain(now,now,MotionEvent.ACTION_CANCEL,0f,0f,0)
-        try { gd.onTouchEvent(cancel); scaler.onTouchEvent(cancel) } finally { cancel.recycle() }
-        multipleTouch = true
+        cancelTouches()
         bmp = null
         dst.setEmpty()
         zoom = 1f
         offsetX = 0f
         offsetY = 0f
         invalidate()
+    }
+
+    internal fun cancelTouches() {
+        val now = android.os.SystemClock.uptimeMillis()
+        val cancel = MotionEvent.obtain(now,now,MotionEvent.ACTION_CANCEL,0f,0f,0)
+        try { gd.onTouchEvent(cancel); scaler.onTouchEvent(cancel) } finally { cancel.recycle() }
+        multipleTouch = true
     }
 
     internal fun videoSize(w: Int, h: Int) {
@@ -171,7 +175,14 @@ class PcScreenView(context: Context) : FrameLayout(context) {
             c.drawBitmap(it, null, dst, paint)
             val callback = jpegDrawn
             jpegDrawn = null
-            callback?.invoke()
+            // Acknowledging a new frame can remove a stale-input notice from the
+            // same ViewGroup. Never change its children during display-list traversal.
+            if (callback != null) {
+                val frameGeneration = generation
+                Hub.main.post {
+                    if (generation == frameGeneration && isAttachedToWindow) callback()
+                }
+            }
         }
     }
 
@@ -261,6 +272,8 @@ class ScreenPage(act: MainActivity) : Page(act) {
     private lateinit var typing: android.widget.LinearLayout
     private lateinit var manual: View
     private lateinit var dock: View
+    private lateinit var dockKeyboard: View
+    private lateinit var dockMode: android.widget.ImageView
     private lateinit var idle: View
     private lateinit var introIcon: View
     private lateinit var idleTitle: TextView
@@ -268,6 +281,45 @@ class ScreenPage(act: MainActivity) : Page(act) {
     private lateinit var canvas: FrameLayout
     internal val noticeContainer: FrameLayout get() = canvas
     private val keyboard = ScreenKeyboard(act, ::canType, ::sendText, ::sendKey)
+    private val modeNames = listOf("Просмотр","Касания","Тачпад")
+    private val modeBar = Segmented(act,modeNames,::selectInput)
+    private var modeDialog: android.app.AlertDialog? = null
+    internal val padActive get() = Prefs.screenControl && Prefs.screenTouchpad
+    private val pad = ScreenTouchpad(act) {
+        target?.takeIf { it.isConnected && padActive && canType() && act.hasWindowFocus() &&
+            typing.visibility != View.VISIBLE }
+    }
+    private val modeIndex get() = if (!Prefs.screenControl) 0 else if (padActive) 2 else 1
+
+    internal fun cancelPointer() {
+        pad.cancel()
+        view.cancelTouches()
+    }
+
+    private fun selectInput(mode: Int) {
+        if (!shown || mode !in modeNames.indices || Hub.state != Hub.State.ONLINE ||
+            !Hub.can("screen") || !Hub.can("keyboard") || (running && target !== Hub.conn)) return
+        if (mode == modeIndex) return
+        cancelPointer()
+        hideKeyboard()
+        lastTap = null
+        Prefs.screenControl = mode != 0
+        if (mode != 0) Prefs.screenTouchpad = mode == 2
+        updateInput()
+        if (!running) showInstructions()
+        else if (mode == 2) Hub.toast("Ведите пальцем для движения курсора. Удерживайте для перетаскивания.")
+    }
+
+    private fun chooseInput() {
+        cancelPointer()
+        modeDialog?.dismiss()
+        val pc = target ?: return
+        modeDialog = android.app.AlertDialog.Builder(act).setTitle("Управление экраном")
+            .setSingleChoiceItems(arrayOf("Просмотр без кликов","Касания по изображению","Тачпад поверх экрана"),modeIndex) { dialog,index ->
+                dialog.dismiss()
+                if (running && target === pc) selectInput(index)
+            }.setNegativeButton("Отмена",null).show()
+    }
 
     private fun canType() = shown && running && fresh() && Hub.state == Hub.State.ONLINE &&
         target != null && Hub.conn === target && Prefs.screenControl && Hub.can("screen") && Hub.can("keyboard")
@@ -301,6 +353,7 @@ class ScreenPage(act: MainActivity) : Page(act) {
 
     private fun tapped(x:Float, y:Float, button:Int) {
         hideKeyboard()
+        if (padActive) return
         if (!shown || !running || Hub.conn !== target || Hub.state != Hub.State.ONLINE || !Hub.can("screen")) return
         if (!Prefs.screenControl) return act.pointerProblem("view")
         if (!Hub.can("keyboard")) return act.pointerProblem("permission")
@@ -343,10 +396,16 @@ class ScreenPage(act: MainActivity) : Page(act) {
 
     override fun openSettings() = FunctionSettings.screen(act, streamInfo()) { quality ->
         if (quality && running) { stop(); start() }
-        else if (running) { if (!canType()) hideKeyboard(); updateInput() }
-        else showInstructions()
+        else {
+            if (!canType()) hideKeyboard()
+            updateInput()
+            if (!running) showInstructions()
+        }
     }
-    fun orientationChanged() = layoutMode()
+    fun orientationChanged() {
+        cancelPointer()
+        layoutMode()
+    }
     private fun layoutMode() {
         val full = shown && running && act.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
         val compact = full || typing.visibility == View.VISIBLE
@@ -373,15 +432,23 @@ class ScreenPage(act: MainActivity) : Page(act) {
             !Hub.can("screen") -> idleMessage("Просмотр отключён", "Разрешите просмотр экрана для этого телефона в PocketLink на ПК.")
             !Prefs.screenControl -> idleMessage("Только просмотр", "Нажмите «Старт». Двумя пальцами можно увеличить и переместить изображение.")
             !Hub.can("keyboard") -> idleMessage("Только просмотр", "Нажмите «Старт» для просмотра. Для управления разрешите мышь и клавиатуру на ПК.")
+            padActive -> idleMessage("Тачпад поверх экрана", "Ведите пальцем, чтобы двигать курсор. Коснитесь для клика или удерживайте для перетаскивания. Два пальца — прокрутка или правый клик.")
             else -> idleMessage("Нажмите «Старт»", "Касание — левый клик, удержание — правый. Двумя пальцами можно менять масштаб.")
         }
     }
 
     private fun updateInput() {
         val full = act.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        val allowed = shown && Hub.state == Hub.State.ONLINE && Hub.can("screen") && Hub.can("keyboard")
         val input = canType() && typing.visibility != View.VISIBLE
+        modeBar.select(modeIndex)
+        modeBar.view.visibility = if (allowed && !(full && running) && typing.visibility != View.VISIBLE) View.VISIBLE else View.GONE
+        pad.display(input && padActive,!full)
         manual.visibility = if (input && !full) View.VISIBLE else View.GONE
-        dock.visibility = if (input && full) View.VISIBLE else View.GONE
+        dockKeyboard.visibility = if (input && full) View.VISIBLE else View.GONE
+        dockMode.setImageResource(when (modeIndex) { 2 -> R.drawable.ic_touchpad; 1 -> R.drawable.ic_pointer; else -> R.drawable.ic_display })
+        dockMode.contentDescription = "Режим управления · ${modeNames[modeIndex]}"
+        dock.visibility = if (allowed && full && running && fresh() && typing.visibility != View.VISIBLE) View.VISIBLE else View.GONE
         val label = when {
             !running || lastFrame == 0L -> ""
             !fresh() -> "Нет кадров"
@@ -394,36 +461,42 @@ class ScreenPage(act: MainActivity) : Page(act) {
 
     /** In landscape the picture fills the display. Let users uncover any corner. */
     @SuppressLint("ClickableViewAccessibility")
-    private fun floatingKeyboard(): View {
-        val key = iconBtn(act, R.drawable.ic_keyboard, 48, T.text, T.panel2) { showKeyboard() }
-        key.contentDescription = "Показать клавиатуру ПК"
-        key.visibility = View.GONE
+    private fun floatingControls(): View {
+        val group = hbox(act)
+        dockKeyboard = iconBtn(act, R.drawable.ic_keyboard, 48, T.text, T.panel2) { showKeyboard() }.apply {
+            contentDescription = "Показать клавиатуру ПК"
+        }
+        dockMode = iconBtn(act,R.drawable.ic_touchpad,48,T.accent,T.panel2) { chooseInput() }
+        group.addView(dockKeyboard,lp(act.dp(48),act.dp(48),r=5,ctx=act))
+        group.addView(dockMode)
+        group.visibility = View.GONE
         val slop = android.view.ViewConfiguration.get(act).scaledTouchSlop
         var startX = 0f
         var startY = 0f
         var originX = 0f
         var originY = 0f
         var moved = false
-        key.setOnTouchListener { v, e ->
+        val handler = View.OnTouchListener { key, e ->
+            val v = group
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     moved = false
                     startX = e.rawX; startY = e.rawY
                     originX = v.x; originY = v.y
-                    v.isPressed = true
+                    key.isPressed = true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = e.rawX - startX; val dy = e.rawY - startY
                     if (kotlin.math.hypot(dx, dy) > slop) moved = true
                     if (moved) {
-                        v.isPressed = false
+                        key.isPressed = false
                         v.x = (originX + dx).coerceIn(0f, (canvas.width - v.width).coerceAtLeast(0).toFloat())
                         v.y = (originY + dy).coerceIn(0f, (canvas.height - v.height).coerceAtLeast(0).toFloat())
                     }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    v.isPressed = false
-                    if (e.actionMasked == MotionEvent.ACTION_UP && !moved) v.performClick()
+                    key.isPressed = false
+                    if (e.actionMasked == MotionEvent.ACTION_UP && !moved) key.performClick()
                     else {
                         val x = if (v.x + v.width/2 < canvas.width/2) Gravity.START else Gravity.END
                         val y = if (v.y + v.height/2 < canvas.height/2) Gravity.TOP else Gravity.BOTTOM
@@ -436,7 +509,9 @@ class ScreenPage(act: MainActivity) : Page(act) {
             }
             true
         }
-        return key
+        dockKeyboard.setOnTouchListener(handler)
+        dockMode.setOnTouchListener(handler)
+        return group
     }
 
     override val root: View = android.widget.LinearLayout(act).also { r ->
@@ -462,10 +537,12 @@ class ScreenPage(act: MainActivity) : Page(act) {
         bar.addView(manual, lp(act.dp(48), act.dp(48), l = 8, ctx = act))
         controls = bar
         r.addView(bar)
+        r.addView(modeBar.view,lp(l=12,r=12,b=10,ctx=act))
         view.background = roundBg(T.panel, 20, act, T.line, 1)
         view.clipToOutline = true
         canvas = FrameLayout(act)
         canvas.addView(view)
+        canvas.addView(pad.surface,FrameLayout.LayoutParams(-1,-1))
         val intro = vbox(act, 18).apply {
             gravity = Gravity.CENTER
             val icon = dashboardIcon(act, R.drawable.ic_display)
@@ -490,12 +567,13 @@ class ScreenPage(act: MainActivity) : Page(act) {
         canvas.addView(status, FrameLayout.LayoutParams(-2,-2,Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
             topMargin = act.dp(8)
         })
-        dock = floatingKeyboard()
-        canvas.addView(dock,FrameLayout.LayoutParams(act.dp(48),act.dp(48),Gravity.END or Gravity.BOTTOM).apply {
+        dock = floatingControls()
+        canvas.addView(dock,FrameLayout.LayoutParams(-2,act.dp(48),Gravity.END or Gravity.BOTTOM).apply {
             val margin = act.dp(8)
             setMargins(margin,margin,margin,margin)
         })
         r.addView(canvas,lp(h=0,weight=1f))
+        r.addView(pad.buttons,lp(l=12,r=12,b=10,ctx=act))
         typing = hbox(act,4).apply {
             visibility = View.GONE
             addView(keyboard, lp(0,weight=1f,l=6,ctx=act))
@@ -572,6 +650,9 @@ class ScreenPage(act: MainActivity) : Page(act) {
 
     private fun stop() {
         view.removeCallbacks(watch)
+        cancelPointer()
+        modeDialog?.dismiss()
+        modeDialog = null
         receiver?.close()
         receiver = null
         videoRequested = false
@@ -629,14 +710,17 @@ class ScreenPage(act: MainActivity) : Page(act) {
             }
             "state" -> {
                 if (running && (Hub.state != Hub.State.ONLINE || target !== Hub.conn)) stop()
-                if (!running) showInstructions()
+                if (!running) { showInstructions(); updateInput() }
             }
             "config" -> {
-                if (!running) showInstructions()
+                if (!running) { showInstructions(); updateInput() }
                 else if (!Hub.can("screen")) stop()
-                else { if (!canType()) hideKeyboard(); updateInput() }
+                else {
+                    if (!canType()) { cancelPointer(); modeDialog?.dismiss(); hideKeyboard() }
+                    updateInput()
+                }
             }
-            "status" -> if (running && !canType()) hideKeyboard()
+            "status" -> if (running && !canType()) { pad.cancel(); hideKeyboard() }
         }
     }
 }

@@ -36,11 +36,11 @@ object FunctionSettings {
                 addView(muted(act,"На неподвижном экране кадров меньше. Это экономит трафик.",13f),lp(t=6,ctx=act))
             },lp(b=10,ctx=act))
         }
-        box.addView(switchRow(act, "Касания управляют ПК", "Выключите для просмотра без случайных кликов", Prefs.screenControl) {
+        box.addView(switchRow(act, "Касания управляют ПК", "Выключите для просмотра без кликов. Режим ввода меняется на экране трансляции.", Prefs.screenControl) {
             Prefs.screenControl = it
             changed(false)
         })
-        box.addView(switchRow(act, "Клавиатура по касанию", "Открывать при выборе поля ввода на ПК. Нужны разрешённые касания.", Prefs.screenAutoKeyboard) {
+        box.addView(switchRow(act, "Клавиатура по касанию", "В режиме «Касания» открывать при выборе поля ввода. С тачпадом используйте кнопку клавиатуры.", Prefs.screenAutoKeyboard) {
             Prefs.screenAutoKeyboard = it
             changed(false)
         })

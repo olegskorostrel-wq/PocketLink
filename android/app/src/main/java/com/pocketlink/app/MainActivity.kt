@@ -444,6 +444,7 @@ class MainActivity : ComponentActivity(), Hub.Observer {
         else {
             capturedVolumeKeys.clear()
             (utility as? RemotePage)?.cancelPointer()
+            (utility as? ScreenPage)?.cancelPointer()
         }
     }
 
@@ -764,7 +765,8 @@ class MainActivity : ComponentActivity(), Hub.Observer {
                 if (msg != null && msg.optString("t") == "denied" && msg.optString("what") == "mouse" &&
                     Hub.state == Hub.State.ONLINE) {
                     val source = msg.optString("source")
-                    if ((source == "remote" && utility is RemotePage) || (source == "screen" && utility is ScreenPage))
+                    if ((source == "remote" && (utility is RemotePage || (utility as? ScreenPage)?.padActive == true)) ||
+                        (source == "screen" && utility is ScreenPage))
                         pointerProblem(msg.optString("reason"))
                 }
             }

@@ -94,6 +94,7 @@ object PointerQa {
         val backupStatus = Hub.status
         val backupName = Hub.pcName
         val originalControl = Prefs.screenControl
+        val originalTouchpad = Prefs.screenTouchpad
         val originalKeyboard = Prefs.screenAutoKeyboard
         val left = listOf("b0:1","b0:0")
         try {
@@ -454,6 +455,7 @@ object PointerQa {
             lateinit var display: PcScreenView
             ui {
                 Prefs.screenControl = true
+                Prefs.screenTouchpad = false
                 Prefs.screenAutoKeyboard = false
                 page = ScreenPage(act)
                 act.openUtility(page)
@@ -562,10 +564,16 @@ object PointerQa {
             }
             ui { Hub.allow.put("keyboard",true);page.onHub("config",null) }
             test("screen denial appears over the frame without changing its size") {
+                // The input selector returns with the permission. Finish that layout
+                // before measuring the separate effect of the warning overlay.
+                stable()
                 val before = display.height
                 ui { act.onHub("json",JSONObject().put("t","denied").put("what","mouse").put("reason","elevated").put("source","screen")) }
                 shot("screen-higher")
-                ui { check(display.height==before && flatten(act.window.decorView).filterIsInstance<TextView>().any{it.text.contains("правами")}) }
+                ui {
+                    check(display.height==before) { "height changed from $before to ${display.height}" }
+                    check(flatten(act.window.decorView).filterIsInstance<TextView>().any{it.text.contains("правами")})
+                }
             }
             test("stale frame plus a corrupt JPEG cannot enable a click or keyboard") {
                 stable(4650)
@@ -589,6 +597,110 @@ object PointerQa {
                 }
                 check(frames()==listOf("screen.tap"))
             }
+            val landscapeScreen=ctx.resources.configuration.orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE
+            fun choosePad() {
+                ui {
+                    if (!landscapeScreen) label("Тачпад").performClick()
+                    else flatten(page.root).single { it.contentDescription?.startsWith("Режим управления") == true }.performClick()
+                }
+                if (landscapeScreen) {
+                    stable()
+                    val choice=runner.uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText("Тачпад поверх экрана")?.firstOrNull()
+                    check(choice?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)==true) { "landscape mode picker" }
+                }
+                stable()
+            }
+            fun refreshImage() { ui { page.onHub("screen",jpg.toByteArray()) }; stable(140) }
+            lateinit var over:TouchpadView
+            test("enable screen touchpad without restarting stream") {
+                refreshImage()
+                choosePad()
+                ui {
+                    over=flatten(page.root).filterIsInstance<TouchpadView>().single()
+                    check(page.padActive && over.width==display.width && over.height==display.height)
+                }
+                check(frames().isEmpty())
+            }
+            test("screen pad sends relative motion and never warps or taps") {
+                val t=SystemClock.uptimeMillis()-120
+                ui {
+                    event(over,MotionEvent.ACTION_DOWN,t,0,.2f,.3f)
+                    event(over,MotionEvent.ACTION_MOVE,t,38,.29f,.30f)
+                    event(over,MotionEvent.ACTION_MOVE,t,76,.6f,.37f)
+                    event(over,MotionEvent.ACTION_UP,t,110,.6f,.37f)
+                }
+                val sent=frames()
+                check(sent.isNotEmpty() && sent.all{it.startsWith("p1:")}){"$sent"}
+            }
+            test("screen pad clicks on black bars, two-finger right click and scrolling") {
+                ui { tap(over,50,.37f,y=.055f); two(over,.42f) }
+                check(frames()==left+listOf("b1:1","b1:0"))
+                ui { two(over,.30f,true) }
+                val scroll=frames()
+                check(scroll.isNotEmpty() && scroll.all{it.startsWith("p2:")})
+                if (!landscapeScreen) {
+                    ui { label("Левая").performClick();label("Колесо").performClick();label("Правая").performClick() }
+                    check(frames()==left+listOf("b2:1","b2:0","b1:1","b1:0"))
+                }
+            }
+            test("screen pad long drag releases exactly once when cancelled or revoked") {
+                refreshImage()
+                for (revoke in listOf(false,true)) {
+                    val t=SystemClock.uptimeMillis()
+                    ui { event(over,MotionEvent.ACTION_DOWN,t,0,.55f,.5f) }
+                    stable(android.view.ViewConfiguration.getLongPressTimeout()+180L)
+                    ui {
+                        event(over,MotionEvent.ACTION_MOVE,t,750,.69f,.5f)
+                        if(revoke) { Hub.allow.put("keyboard",false); page.onHub("config",null) }
+                        else page.cancelPointer()
+                        event(over,MotionEvent.ACTION_UP,t,830,.69f,.5f)
+                    }
+                    val got=frames()
+                    check(got.size>=3 && got.first()=="b0:1" && got.last()=="b0:0" && got.drop(1).dropLast(1).all{it.startsWith("p1:")}){"$got"}
+                    ui { Hub.allow.put("keyboard",true);page.onHub("config",null) }
+                }
+            }
+            test("screen pad keeps moving at an edge, then stops at release") {
+                refreshImage()
+                val edge=Prefs.edgeMotion
+                val t=SystemClock.uptimeMillis()
+                try {
+                    ui { Prefs.edgeMotion=true; event(over,MotionEvent.ACTION_DOWN,t,0,.99f,.5f) }
+                    stable(730)
+                    ui { event(over,MotionEvent.ACTION_UP,t,760,.99f,.5f) }
+                    val got=frames()
+                    check(got.isNotEmpty() && got.all{it.startsWith("p1:")}){"$got"}
+                    stable(100)
+                    check(frames().isEmpty())
+                } finally { Prefs.edgeMotion=edge }
+            }
+            refreshImage()
+            shot("screen-pad")
+            test("stale screen pad releases a held button and cannot send a late click") {
+                val t=SystemClock.uptimeMillis()
+                ui { event(over,MotionEvent.ACTION_DOWN,t,0,.49f,.5f) }
+                stable(android.view.ViewConfiguration.getLongPressTimeout()+180L)
+                check(frames()==listOf("b0:1"))
+                stable(5050)
+                ui {
+                    check(!over.isShown)
+                    event(over,MotionEvent.ACTION_UP,t,6000,.49f,.5f)
+                }
+                check(frames()==listOf("b0:0"))
+                refreshImage()
+                ui { check(over.isShown && page.padActive) }
+            }
+            test("screen pad restores direct clicks and respects view-only") {
+                if(landscapeScreen)return@test
+                ui { label("Просмотр").performClick() }
+                stable()
+                ui { check(!Prefs.screenControl && !over.isShown);tap(display,45,.45f,y=.5f) }
+                check(frames().isEmpty())
+                ui { label("Касания").performClick() }
+                stable()
+                ui { check(!page.padActive);tap(display,45,.4f,y=.5f) }
+                check(frames()==listOf("screen.tap"))
+            }
             ui { act.navigateBack() }
             stable()
             test("leaving the screen stops streaming and clears the message") {
@@ -600,7 +712,7 @@ object PointerQa {
         } finally {
             ui {
                 Hub.conn=null; Hub.state=Hub.State.OFF; Hub.allow=backupAllow; Hub.status=backupStatus; Hub.pcName=backupName
-                Prefs.screenControl=originalControl; Prefs.screenAutoKeyboard=originalKeyboard
+                Prefs.screenControl=originalControl; Prefs.screenAutoKeyboard=originalKeyboard; Prefs.screenTouchpad=originalTouchpad
                 act.finish()
             }
             pc.disconnect()

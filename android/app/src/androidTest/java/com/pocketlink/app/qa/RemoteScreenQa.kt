@@ -32,6 +32,8 @@ object RemoteScreenQa {
         val report=mutableListOf<String>()
         val states=LinkedBlockingQueue<String>()
         val taps=LinkedBlockingQueue<JSONObject>()
+        val mouse=LinkedBlockingQueue<JSONObject>()
+        val padMode=cfg.optBoolean("touchpad")
         val video=AtomicInteger()
         val starts=AtomicInteger()
         val geometry=java.util.concurrent.ConcurrentSkipListSet<Int>()
@@ -41,6 +43,7 @@ object RemoteScreenQa {
         val times=mutableListOf<Long>()
         val auto=Prefs.autoConnect
         val control=Prefs.screenControl
+        val previousPad=Prefs.screenTouchpad
         val keyboard=Prefs.screenAutoKeyboard
         val profile=Prefs.internetQuality
         val fps=Prefs.screenFps
@@ -62,6 +65,7 @@ object RemoteScreenQa {
             override fun onJson(msg:JSONObject) {
                 if(msg.optString("t")=="screen.info") starts.incrementAndGet()
                 if(msg.optString("t")=="qa.tap") taps.offer(msg)
+                else if (msg.optString("t") in listOf("qa.move","qa.button")) mouse.offer(msg)
                 else Hub.emit("json",msg)
             }
             override fun onScreen(jpeg:ByteArray) { rawJpeg.incrementAndGet(); Hub.emit("screen",jpeg) }
@@ -84,6 +88,7 @@ object RemoteScreenQa {
             SetupState.finish(ctx)
             Prefs.autoConnect=false
             Prefs.screenControl=true
+            Prefs.screenTouchpad=padMode && ctx.resources.configuration.orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE
             Prefs.screenAutoKeyboard=false
             Prefs.internetQuality=cfg.optInt("profile",1)
             Prefs.screenFps=cfg.optInt("fps",12)
@@ -110,6 +115,7 @@ object RemoteScreenQa {
                 val tree=views(page.root)
                 display=tree.filterIsInstance<PcScreenView>().first()
                 toggle=tree.filterIsInstance<TextView>().first { it.text.toString()=="Старт" }
+                if (padMode && !Prefs.screenTouchpad) tree.filterIsInstance<TextView>().first { it.text.toString()=="Тачпад" }.performClick()
                 val ready=display.onFrameReady!!
                 display.onFrameReady={ time -> ready(time); synchronized(times){times.add(now())} }
             }
@@ -146,17 +152,39 @@ object RemoteScreenQa {
             if(cfg.optBoolean("still")) check(observed.size<=seconds+7) { "Idle screen sent excessive frames" }
             report+="PASS display continues"
             val at=now()
-            ui {
-                val t=SystemClock.uptimeMillis()
-                for(action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
-                    val event=MotionEvent.obtain(t,t+action*24L,action,display.width/2f,display.height/2f,0)
-                    display.dispatchTouchEvent(event)
-                    event.recycle()
-                }
+            fun pointer(t:Long, dt:Long, action:Int, x:Float) {
+                val event=MotionEvent.obtain(t,t+dt,action,display.width*x,display.height/2f,0)
+                try { (display.parent as ViewGroup).dispatchTouchEvent(event) } finally { event.recycle() }
             }
-            val tap=taps.poll(4,TimeUnit.SECONDS)?:error("Missing tap")
-            check(abs(tap.getDouble("x")-.5)<.01 && abs(tap.getDouble("y")-.5)<.01)
-            report+="PASS tap to echo ${now()-at} ms"
+            if(padMode) {
+                ui {
+                    check(page.padActive && views(page.root).filterIsInstance<TouchpadView>().single().isShown)
+                    val t=SystemClock.uptimeMillis()-160
+                    pointer(t,0,MotionEvent.ACTION_DOWN,.21f)
+                    pointer(t,40,MotionEvent.ACTION_MOVE,.35f)
+                    pointer(t,70,MotionEvent.ACTION_MOVE,.64f)
+                    pointer(t,92,MotionEvent.ACTION_UP,.64f)
+                    pointer(t+110,0,MotionEvent.ACTION_DOWN,.32f)
+                    pointer(t+110,36,MotionEvent.ACTION_UP,.32f)
+                }
+                val motion=mouse.poll(4,TimeUnit.SECONDS)?:error("No relative pointer packet")
+                check(motion.getString("t")=="qa.move" && motion.getInt("op")==Proto.UDP_MOVE && motion.getInt("dx")>0)
+                for (value in listOf(1,0)) {
+                    val data=mouse.poll(4,TimeUnit.SECONDS)?:error("No mouse click")
+                    check(data.getString("t")=="qa.button" && data.getInt("key")==0 && data.getInt("down")==value)
+                }
+                check(taps.isEmpty() && starts.get()==1)
+                report+="PASS touchpad move and click on the visible video, no absolute input, echo ${now()-at} ms"
+            } else {
+                ui {
+                    val t=SystemClock.uptimeMillis()
+                    pointer(t,0,MotionEvent.ACTION_DOWN,.5f)
+                    pointer(t,24,MotionEvent.ACTION_UP,.5f)
+                }
+                val tap=taps.poll(4,TimeUnit.SECONDS)?:error("Missing tap")
+                check(abs(tap.getDouble("x")-.5)<.01 && abs(tap.getDouble("y")-.5)<.01)
+                report+="PASS tap to echo ${now()-at} ms"
+            }
             if(cfg.optBoolean("showStats")) {
                 ui { page.openSettings() }
                 Thread.sleep(800)
@@ -180,6 +208,7 @@ object RemoteScreenQa {
             Prefs.setRelayFor(pin,saved)
             Prefs.autoConnect=auto
             Prefs.screenControl=control
+            Prefs.screenTouchpad=previousPad
             Prefs.screenAutoKeyboard=keyboard
             Prefs.internetQuality=profile
             Prefs.screenFps=fps

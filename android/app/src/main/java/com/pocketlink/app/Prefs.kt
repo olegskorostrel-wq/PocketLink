@@ -218,6 +218,10 @@ object Prefs {
         get() = sp.getBoolean("screen_control", false)
         set(v) = sp.edit().putBoolean("screen_control", v).apply()
 
+    var screenTouchpad: Boolean
+        get() = sp.getBoolean("screen_touchpad", false)
+        set(v) = sp.edit().putBoolean("screen_touchpad", v).apply()
+
     fun pcs(): MutableList<SavedPc> {
         val res = mutableListOf<SavedPc>()
         try {
