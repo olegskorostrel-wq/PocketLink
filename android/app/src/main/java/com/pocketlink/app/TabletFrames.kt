@@ -4,7 +4,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /** Ordered fragments live inside the existing, authenticated PocketLink frames. */
-internal class TabletFrames(private val id: Long) {
+internal class TabletFrames(private val id: Long, private val remoteScreen: Boolean = false) {
     data class Frame(val sequence: Int, val codec: Int, val w: Int, val h: Int, val data: ByteArray)
 
     private var expected = 1
@@ -22,9 +22,11 @@ internal class TabletFrames(private val id: Long) {
         val start = buffer.int
         val total = buffer.int
         require(sequence == expected && codec in JPEG..AVC)
-        require(width in 480..2560 && height in 480..2560 && width * height <= 4096000)
+        val minEdge = if (remoteScreen) 2 else 480
+        val maxBytes = if (remoteScreen) 2 * 1024 * 1024 else MAX_SIZE
+        require(width in minEdge..2560 && height in minEdge..2560 && width * height <= 4096000)
         require((width or height) and 1 == 0)
-        require(total in 1..MAX_SIZE && start == offset && buffer.remaining() <= total - start)
+        require(total in 1..maxBytes && start == offset && buffer.remaining() <= total - start)
         val f = frame ?: Frame(sequence,codec,width,height,ByteArray(total)).also { frame = it }
         require(f.w == width && f.h == height && f.codec == codec && f.data.size == total)
         val len = buffer.remaining()

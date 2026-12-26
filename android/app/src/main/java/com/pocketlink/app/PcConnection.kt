@@ -73,6 +73,7 @@ class PcConnection internal constructor(private val listener: Listener, private 
         fun onClipboard(text: String)
         fun onJson(msg: JSONObject)
         fun onScreen(jpeg: ByteArray)
+        fun onScreenVideo(packet: ByteArray) {}
         fun onTablet(packet: ByteArray) {}
         fun onTransfer(t: Transfer)
 
@@ -244,6 +245,7 @@ class PcConnection internal constructor(private val listener: Listener, private 
                         Proto.FILE_END -> endIncoming(d)
                         0x35 -> downloads?.chunk(d)
                         Proto.SCREEN -> listener.onScreen(d)
+                        Proto.SCREEN_VIDEO -> listener.onScreenVideo(d)
                         Proto.TABLET -> listener.onTablet(d)
                         Proto.MSG -> {
                             val o = try { JSONObject(String(d, Charsets.UTF_8)) } catch (_: Exception) { null }

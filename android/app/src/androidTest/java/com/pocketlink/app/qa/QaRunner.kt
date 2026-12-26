@@ -251,6 +251,7 @@ class QaRunner : Instrumentation() {
         }
         if(options.getString("downloadQueue")=="true"){DownloadQueueQa.run(this,options);return}
         if(options.getString("remoteInput")=="true"){RemoteInputQa.run(this);return}
+        if(options.getString("remoteScreen")=="true"){RemoteScreenQa.run(this,options);return}
         options.getString("upgradeFixture")?.let { PcIdentityQa.upgrade(this,it); return }
         if(options.getString("wakeWifi")=="true"){WakeWifiQa.run(this,options.getString("seedWake")=="emptyEmulator");return}
         if(options.getString("pcIdentity")=="true"){PcIdentityQa.run(this);return}

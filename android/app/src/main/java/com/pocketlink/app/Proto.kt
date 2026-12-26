@@ -21,6 +21,7 @@ object Proto {
     const val MSG = 0x60
     const val SCREEN = 0x70
     const val TABLET = 0x73
+    const val SCREEN_VIDEO = 0x74
     const val TABLET_USB_PORT = 48268
     const val MICROPHONE = 0x71
     const val CAMERA = 0x72

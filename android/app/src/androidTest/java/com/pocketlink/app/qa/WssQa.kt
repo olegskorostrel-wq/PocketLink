@@ -17,6 +17,20 @@ import javax.net.ssl.*
 
 /** Local WSS integration, ephemeral certificate trust exists only in this test APK. */
 object WssQa {
+    internal fun testTunnel(fixture:JSONObject):RelayTunnel{
+        val trust=object:X509TrustManager{
+            override fun getAcceptedIssuers():Array<X509Certificate> = emptyArray()
+            override fun checkClientTrusted(chain:Array<out X509Certificate>,authType:String){throw java.security.cert.CertificateException()}
+            override fun checkServerTrusted(chain:Array<out X509Certificate>,authType:String){
+                val cert=chain.firstOrNull()?:throw java.security.cert.CertificateException();cert.checkValidity()
+                val actual=MessageDigest.getInstance("SHA-256").digest(cert.encoded).joinToString(""){"%02x".format(it.toInt()and 255)}
+                if(actual!=fixture.getString("certificateHash"))throw java.security.cert.CertificateException()
+            }
+        }
+        val tls=SSLContext.getInstance("TLS").apply{init(null,arrayOf(trust),null)}
+        return RelayTunnel{OkHttpClient.Builder().sslSocketFactory(tls.socketFactory,trust).connectTimeout(8,TimeUnit.SECONDS).pingInterval(20,TimeUnit.SECONDS).build()}
+    }
+
     fun run(runner:Instrumentation,options:Bundle){
         val ctx=runner.targetContext;Hub.init(ctx)
         val fixture=JSONObject(File(options.getString("fixture")?:error("No QA fixture")).readText())
@@ -46,17 +60,7 @@ object WssQa {
         fun waitFor(label:String,seconds:Int=25,predicate:()->Boolean){val until=System.currentTimeMillis()+seconds*1000;while(!predicate()){check(System.currentTimeMillis()<until&&!outcomes.any{it.startsWith("closed:")||it=="transfer:failed"}){"$label; final outcomes=$outcomes"};Thread.sleep(100)}}
         fun test(name:String,action:()->Unit){if(options.getString("fileOnly")=="true"&&!name.startsWith("actual Android")&&!name.startsWith("8 MiB")&&!name.startsWith("Media fixture"))return;try{action();report+="PASS $name"}catch(e:Throwable){report+="FAIL $name: ${e.javaClass.simpleName}: ${e.message?.replace(fixture.getString("token"),"[credential]")?.take(240)}"};File(folder,"report.txt").writeText(report.joinToString("\n"));runner.sendStatus(0,Bundle().apply{putString("stream",report.last()+"\n")})}
         val act=runner.startActivitySync(Intent(ctx,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
-        val trust=object:X509TrustManager{
-            override fun getAcceptedIssuers():Array<X509Certificate> = emptyArray()
-            override fun checkClientTrusted(chain:Array<out X509Certificate>,authType:String){throw java.security.cert.CertificateException()}
-            override fun checkServerTrusted(chain:Array<out X509Certificate>,authType:String){
-                val cert=chain.firstOrNull()?:throw java.security.cert.CertificateException();cert.checkValidity()
-                val actual=MessageDigest.getInstance("SHA-256").digest(cert.encoded).joinToString(""){"%02x".format(it.toInt()and 255)}
-                if(actual!=fixture.getString("certificateHash"))throw java.security.cert.CertificateException()
-            }
-        }
-        val tls=SSLContext.getInstance("TLS").apply{init(null,arrayOf(trust),null)}
-        fun makeTunnel()=RelayTunnel{OkHttpClient.Builder().sslSocketFactory(tls.socketFactory,trust).connectTimeout(8,TimeUnit.SECONDS).pingInterval(20,TimeUnit.SECONDS).build()}
+        fun makeTunnel()=testTunnel(fixture)
         fun connect(pin:String=pc.fingerprint,key:ByteArray=Base64.decode(pc.key,Base64.NO_WRAP),token:String=fixture.getString("token")):PcConnection{
             connection?.disconnect();Thread.sleep(3500);messages.clear();outcomes.clear()
             Prefs.setRelayFor(pc.fingerprint,Prefs.PcRelay(fixture.getString("url"),fixture.getString("room"),token,true,true))

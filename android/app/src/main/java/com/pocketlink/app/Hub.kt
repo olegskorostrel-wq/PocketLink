@@ -474,6 +474,10 @@ object Hub {
             if (live()) emit("screen", jpeg)
         }
 
+        override fun onScreenVideo(packet: ByteArray) {
+            if (live()) emit("screen.video", packet)
+        }
+
         override fun onTransfer(t: Transfer) {
             if (!live()) {
                 // Storage may finish after a reconnect. Never replace a newer offer with the old job.

@@ -2,11 +2,11 @@ package com.pocketlink.app
 
 internal object InternetPolicy {
     data class Profile(val name:String, val width:Int, val fps:Int, val quality:Int,
-                       val screenKiB:Int, val cameraKiB:Int, val fileKiB:Int)
+                       val screenKiB:Int, val cameraKiB:Int, val fileKiB:Int, val videoFps:Int)
     val choices = listOf(
-        Profile("Экономный",960,8,56,240,160,256),
-        Profile("Баланс",1600,12,68,640,448,1024),
-        Profile("Высокое качество",1920,24,80,1280,896,2048)
+        Profile("Экономный",960,8,56,240,160,256,12),
+        Profile("Баланс",1600,12,68,640,448,1024,24),
+        Profile("Высокое качество",1920,24,80,1280,896,2048,30)
     )
     val current get() = choices[Prefs.internetQuality]
     fun retry(attempt: Int, status: Int, jitter: Int): Long {

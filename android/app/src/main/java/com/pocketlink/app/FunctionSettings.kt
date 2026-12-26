@@ -28,8 +28,14 @@ object FunctionSettings {
         AlertDialog.Builder(act).setTitle("Настройки пульта").setView(android.widget.ScrollView(act).apply { addView(box) })
             .setPositiveButton("Готово", null).setOnDismissListener { changed() }.show()
     }
-    fun screen(act: MainActivity, changed: (quality: Boolean) -> Unit = {}) {
+    fun screen(act: MainActivity, streamInfo: String? = null, changed: (quality: Boolean) -> Unit = {}) {
         val box = vbox(act, 14)
+        if (streamInfo != null) {
+            box.addView(card(act,14).apply {
+                addView(tv(act,streamInfo,15f,T.text,true))
+                addView(muted(act,"На неподвижном экране кадров меньше. Это экономит трафик.",13f),lp(t=6,ctx=act))
+            },lp(b=10,ctx=act))
+        }
         box.addView(switchRow(act, "Касания управляют ПК", "Выключите для просмотра без случайных кликов", Prefs.screenControl) {
             Prefs.screenControl = it
             changed(false)

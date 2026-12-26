@@ -23,7 +23,8 @@ internal class TabletDecoder(
     private val fps: Int,
     private val rendered: ((Int)->Unit)?,
     private val jpeg: (Int, Bitmap) -> Unit,
-    private val fail: (String) -> Unit
+    private val fail: (String) -> Unit,
+    private val resizableAvc: Boolean = false
 ) : AutoCloseable {
     private val parts = TabletFrames(id)
     private val pending = ArrayBlockingQueue<TabletFrames.Frame>(7)
@@ -48,8 +49,13 @@ internal class TabletDecoder(
                 }
                 queuedBytes.addAndGet(-frame.data.size)
                 val format = Triple(frame.codec,frame.w,frame.h)
-                if (initial == null) initial = format
-                require(initial == format)
+                if (initial != null && initial != format) {
+                    require(resizableAvc && initial.first == TabletFrames.AVC && frame.codec == TabletFrames.AVC)
+                    // The Windows encoder starts a new chain with SPS, PPS and an
+                    // independent frame. Keep the existing TextureView and gesture state.
+                    releaseVideo()
+                }
+                initial = format
                 if (frame.codec == TabletFrames.AVC) decodeAvc(frame)
                 else {
                     val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -65,9 +71,7 @@ internal class TabletDecoder(
         } catch (_: Exception) {
             reject("Не удалось декодировать изображение. Выберите совместимость JPEG или уменьшите разрешение.")
         } finally {
-            runCatching { video?.stop() }
-            runCatching { video?.release() }
-            video = null
+            releaseVideo()
             // The SurfaceView owns its surface. Only release the wrapper we
             // created ourselves for the TextureView compatibility path.
             if (rendered == null) surface.release()
@@ -75,17 +79,27 @@ internal class TabletDecoder(
         }
     }
 
+    private fun releaseVideo() {
+        runCatching { video?.stop() }
+        runCatching { video?.release() }
+        video = null
+    }
+
     /** Called serially by the TLS reader. No reference frames may be skipped. */
     fun accept(packet: ByteArray) {
         if (stopped.get()) return
         try {
-            val frame = parts.accept(packet) ?: return
-            bytes += frame.data.size
-            if (queuedBytes.addAndGet(frame.data.size) > 16 * 1024 * 1024 || !pending.offer(frame))
-                reject("Планшет не успевает выводить изображение. Уменьшите разрешение или частоту кадров.")
+            offer(parts.accept(packet) ?: return)
         } catch (_: IllegalArgumentException) {
             reject("Нарушена последовательность кадров. Подключите экран повторно.")
         }
+    }
+
+    internal fun offer(frame: TabletFrames.Frame) {
+        if (stopped.get()) return
+        bytes += frame.data.size
+        if (queuedBytes.addAndGet(frame.data.size) > 16 * 1024 * 1024 || !pending.offer(frame))
+            reject("Устройство не успевает выводить изображение. Уменьшите разрешение или частоту кадров.")
     }
 
     private fun reject(message: String) {

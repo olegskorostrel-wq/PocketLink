@@ -13,6 +13,7 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.Gravity
 import android.view.View
+import android.view.TextureView
 import android.widget.FrameLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -22,9 +23,15 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /** Показывает кадры экрана ПК; тап = клик, долгий тап = правый клик. */
 @SuppressLint("ClickableViewAccessibility")
-class PcScreenView(context: Context) : View(context) {
+class PcScreenView(context: Context) : FrameLayout(context) {
+    init { setWillNotDraw(false) }
     var onTap: ((x: Float, y: Float, button: Int) -> Unit)? = null
     private var bmp: Bitmap? = null
+    private var video: TextureView? = null
+    private var videoWidth = 0
+    private var videoHeight = 0
+    private var jpegDrawn: (() -> Unit)? = null
+    private var latest: Pair<ByteArray, (() -> Unit)?>? = null
     private val dst = RectF()
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
     // At most one live display. Do not retain a decoder thread on every return to this page.
@@ -33,6 +40,7 @@ class PcScreenView(context: Context) : View(context) {
     }
     private val busy = AtomicBoolean(false)
     var onFrameReady: ((Long) -> Unit)? = null
+    internal val imageSize get() = if (video != null) "$videoWidth × $videoHeight" else bmp?.let { "${it.width} × ${it.height}" }
 
     private var generation = 0
     private var zoom = 1f
@@ -60,6 +68,15 @@ class PcScreenView(context: Context) : View(context) {
 
     fun clear() {
         generation++
+        latest = null
+        jpegDrawn = null
+        video?.let {
+            it.surfaceTextureListener = null
+            removeView(it)
+        }
+        video = null
+        videoWidth = 0
+        videoHeight = 0
         val now = android.os.SystemClock.uptimeMillis()
         val cancel = MotionEvent.obtain(now,now,MotionEvent.ACTION_CANCEL,0f,0f,0)
         try { gd.onTouchEvent(cancel); scaler.onTouchEvent(cancel) } finally { cancel.recycle() }
@@ -72,42 +89,72 @@ class PcScreenView(context: Context) : View(context) {
         invalidate()
     }
 
-    /** Кадры, пришедшие пока декодируется предыдущий, пропускаются: на экране всегда самое свежее. */
-    fun push(jpeg: ByteArray) {
-        if (!busy.compareAndSet(false, true)) return
+    internal fun videoSize(w: Int, h: Int) {
+        if (w == videoWidth && h == videoHeight) return
+        videoWidth = w
+        videoHeight = h
+        invalidate()
+    }
+
+    internal fun attachVideo(w: Int, h: Int, listener: TextureView.SurfaceTextureListener) {
+        videoSize(w,h)
+        val surface = TextureView(context).apply {
+            pivotX = 0f
+            pivotY = 0f
+            surfaceTextureListener = listener
+        }
+        video = surface
+        addView(surface, LayoutParams(-1,-1))
+        invalidate()
+    }
+
+    /** Keep just the newest JPEG while a decode is in progress, including the final still. */
+    fun push(jpeg: ByteArray, drawn: (() -> Unit)? = null) {
+        if (!busy.compareAndSet(false, true)) {
+            latest = jpeg to drawn
+            return
+        }
         val frameGeneration = generation
         val receivedAt = android.os.SystemClock.elapsedRealtime()
         decoder.execute {
-            val b = runCatching { BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) }.getOrNull()
-            if (b == null) {
-                busy.set(false)
-                return@execute
-            }
+            val b = runCatching {
+                val info = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, info)
+                require(info.outMimeType == "image/jpeg" && info.outWidth in 1..8192 && info.outHeight in 1..8192 &&
+                    info.outWidth * info.outHeight <= 16_777_216)
+                BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
+            }.getOrNull()
             // Hold the single-frame limit until the UI takes ownership. A queued or
             // invalid frame must never re-enable input on an old desktop image.
-            if (!post {
+            if (!Hub.main.post {
                 busy.set(false)
-                if (generation != frameGeneration || !isAttachedToWindow) b.recycle()
+                if (b == null || generation != frameGeneration || !isAttachedToWindow || video != null) b?.recycle()
                 else {
                     bmp = b
+                    jpegDrawn = {
+                        onFrameReady?.invoke(receivedAt)
+                        drawn?.invoke()
+                    }
                     invalidate()
-                    onFrameReady?.invoke(receivedAt)
                 }
+                latest?.let { latest = null; push(it.first,it.second) }
             }) {
-                b.recycle()
+                b?.recycle()
                 busy.set(false)
             }
         }
     }
 
     override fun onDraw(c: Canvas) {
-        c.drawColor(if (bmp == null) T.panel else Color.BLACK)
-        val b = bmp ?: return
+        c.drawColor(if (bmp == null && video == null) T.panel else Color.BLACK)
+        val imageWidth = videoWidth.takeIf { it > 0 } ?: bmp?.width ?: return
+        val imageHeight = videoHeight.takeIf { it > 0 } ?: bmp?.height ?: return
+        if (width == 0 || height == 0) return
         // Keep the tapped line legible even when the IME leaves a very short viewport.
-        val fit = if (savedViewport != null) width.toFloat() / b.width
-            else minOf(width.toFloat() / b.width, height.toFloat() / b.height)
+        val fit = if (savedViewport != null) width.toFloat() / imageWidth
+            else minOf(width.toFloat() / imageWidth, height.toFloat() / imageHeight)
         val s = fit * zoom
-        val w = b.width * s; val h = b.height * s
+        val w = imageWidth * s; val h = imageHeight * s
         editorPoint?.let { (x,y) ->
             offsetX = (0.5f - x) * w
             offsetY = (0.5f - y) * h
@@ -115,11 +162,21 @@ class PcScreenView(context: Context) : View(context) {
         offsetX = offsetX.coerceIn(-maxOf(0f, (w - width) / 2), maxOf(0f, (w - width) / 2))
         offsetY = offsetY.coerceIn(-maxOf(0f, (h - height) / 2), maxOf(0f, (h - height) / 2))
         dst.set((width - w) / 2 + offsetX, (height - h) / 2 + offsetY, (width + w) / 2 + offsetX, (height + h) / 2 + offsetY)
-        c.drawBitmap(b, null, dst, paint)
+        video?.let {
+            it.scaleX = w / width
+            it.scaleY = h / height
+            it.translationX = dst.left
+            it.translationY = dst.top
+        } ?: bmp?.let {
+            c.drawBitmap(it, null, dst, paint)
+            val callback = jpegDrawn
+            jpegDrawn = null
+            callback?.invoke()
+        }
     }
 
     private fun norm(e: MotionEvent): Pair<Float, Float>? {
-        if (bmp == null || dst.width() <= 0) return null
+        if ((bmp == null && video == null) || dst.width() <= 0 || dst.height() <= 0) return null
         val x = (e.x - dst.left) / dst.width()
         val y = (e.y - dst.top) / dst.height()
         if (x < 0 || x > 1 || y < 0 || y > 1) return null
@@ -171,6 +228,10 @@ class PcScreenView(context: Context) : View(context) {
 class ScreenPage(act: MainActivity) : Page(act) {
     private val view = PcScreenView(act)
     private var target: PcConnection? = null
+    private var receiver: RemoteScreenReceiver? = null
+    private var videoRequested = false
+    private var negotiated = false
+    private val presented = java.util.ArrayDeque<Long>()
     private var tapId = 0L
     private var lastTap: Pair<Float,Float>? = null
     private var expires = 0L
@@ -180,6 +241,10 @@ class ScreenPage(act: MainActivity) : Page(act) {
         override fun run() {
             if (!running) return
             val elapsed = android.os.SystemClock.elapsedRealtime() - maxOf(lastFrame, startedAt)
+            if (elapsed >= 5500 && videoRequested && (negotiated || receiver?.usingVideo == true)) {
+                retryJpeg()
+                return
+            }
             if (elapsed >= 12000) {
                 stop()
                 idleMessage("Нет изображения", "Проверьте монитор на ПК и нажмите «Старт», чтобы попробовать снова.")
@@ -257,7 +322,26 @@ class ScreenPage(act: MainActivity) : Page(act) {
     private lateinit var heading: View
     private lateinit var controls: View
     override val hasSettings = true
-    override fun openSettings() = FunctionSettings.screen(act) { quality ->
+    private fun streamInfo(): String? {
+        if (!running || target?.viaRelay != true) return null
+        val size = view.imageSize ?: return "Вне дома · жду изображение"
+        val codec = if (receiver?.usingVideo == true) "H.264" else "JPEG"
+        val now = android.os.SystemClock.elapsedRealtime()
+        val elapsed = minOf(now-startedAt,3000L)
+        val count = presented.count { now - it < elapsed }
+        val fps = if (elapsed < 1000) 0 else Math.round(count*1000.0/elapsed).toInt()
+        val unit = when {
+            fps in 11..14 -> "кадров"
+            fps % 10 == 1 -> "кадр"
+            fps % 10 in 2..4 -> "кадра"
+            else -> "кадров"
+        }
+        val rate = if (elapsed < 1000) "" else " · $fps $unit/с"
+        val hint = if (!negotiated && videoRequested) "\nДля H.264 обновите PocketLink на ПК." else ""
+        return "Вне дома · $codec\n$size$rate$hint"
+    }
+
+    override fun openSettings() = FunctionSettings.screen(act, streamInfo()) { quality ->
         if (quality && running) { stop(); start() }
         else if (running) { if (!canType()) hideKeyboard(); updateInput() }
         else showInstructions()
@@ -428,6 +512,11 @@ class ScreenPage(act: MainActivity) : Page(act) {
         view.onFrameReady = { receivedAt ->
             val restore = lastFrame == 0L || !fresh()
             lastFrame = receivedAt
+            if (target?.viaRelay == true) {
+                val now = android.os.SystemClock.elapsedRealtime()
+                while (presented.isNotEmpty() && (now-presented.first >= 3000 || presented.size >= 120)) presented.removeFirst()
+                presented.addLast(now)
+            }
             if (restore) {
                 idle.visibility = View.GONE
                 updateInput()
@@ -436,7 +525,13 @@ class ScreenPage(act: MainActivity) : Page(act) {
         }
     }
 
-    private fun start() {
+    private fun retryJpeg() {
+        if (!running || !shown || !videoRequested || target !== Hub.conn) return
+        stop()
+        start(allowVideo = false)
+    }
+
+    private fun start(allowVideo: Boolean = true) {
         if (Hub.state != Hub.State.ONLINE) { Hub.toast("Нет связи с ПК"); return }
         if (!Hub.can("screen")) { Hub.toast("Просмотр экрана запрещён на ПК"); return }
         lastTap = null
@@ -453,7 +548,22 @@ class ScreenPage(act: MainActivity) : Page(act) {
             .put("w",if (remote) minOf(net.width,Prefs.screenWidth) else Prefs.screenWidth)
             .put("q",if (remote) minOf(net.quality,Prefs.screenQuality) else Prefs.screenQuality)
             .put("fps",if (remote) minOf(net.fps,Prefs.screenFps) else Prefs.screenFps)
-        if (remote) request.put("budgetKiB",net.screenKiB)
+        if (remote) {
+            val id = android.os.SystemClock.elapsedRealtimeNanos().coerceAtLeast(1L)
+            val connection = target ?: return
+            videoRequested = allowVideo && view.isHardwareAccelerated
+            val videoFps = minOf(net.videoFps, Prefs.screenFps)
+            receiver = RemoteScreenReceiver(id, videoFps, view, { message ->
+                if (running && target === connection && Hub.conn === connection) connection.sendJson(message)
+            }, ::retryJpeg)
+            request.put("budgetKiB",net.screenKiB).put("streamId",id).put("avc",videoRequested)
+            if (videoRequested) request.put("avcFps",videoFps).put("avcWidth",request.getInt("w"))
+            // Older Windows builds only read w/q/fps. Respect the smoothness preset there too.
+            if (Prefs.screenFps >= 24) {
+                request.put("w",minOf(request.getInt("w"),960)).put("q",minOf(request.getInt("q"),55))
+            }
+            if (!allowVideo) idleMessage("Переключаю формат…", "Пробую совместимый режим JPEG.")
+        }
         target?.sendJson(request)
         view.postDelayed(watch,1000)
         view.invalidate()
@@ -462,6 +572,11 @@ class ScreenPage(act: MainActivity) : Page(act) {
 
     private fun stop() {
         view.removeCallbacks(watch)
+        receiver?.close()
+        receiver = null
+        videoRequested = false
+        negotiated = false
+        presented.clear()
         act.pointerRecovered("stale")
         hideKeyboard()
         if (running && target === Hub.conn) Hub.send("screen.stop")
@@ -485,6 +600,12 @@ class ScreenPage(act: MainActivity) : Page(act) {
         when (ev) {
             "json" -> {
                 val message = data as? JSONObject ?: return
+                if (message.optString("t") == "screen.info" && running && receiver != null) {
+                    if (message.optLong("streamId") == receiver?.id) {
+                        negotiated = true
+                        receiver?.receivedInfo(legacy = false)
+                    } else if (!negotiated && !message.has("streamId")) receiver?.receivedInfo(legacy = true)
+                }
                 if (message.optString("t") == "screen.editor" && tapId > 0 && message.optLong("focusId") == tapId) {
                     tapId = 0
                     if (Prefs.screenAutoKeyboard && canType() && act.hasWindowFocus() &&
@@ -501,7 +622,11 @@ class ScreenPage(act: MainActivity) : Page(act) {
                     }.show()
                 }
             }
-            "screen" -> if (running && target === Hub.conn && data is ByteArray) view.push(data)
+            "screen.video" -> if (running && target === Hub.conn && data is ByteArray) receiver?.accept(data)
+            "screen" -> if (running && !negotiated && target === Hub.conn && data is ByteArray) {
+                receiver?.legacyFrame(data.size)
+                view.push(data)
+            }
             "state" -> {
                 if (running && (Hub.state != Hub.State.ONLINE || target !== Hub.conn)) stop()
                 if (!running) showInstructions()
