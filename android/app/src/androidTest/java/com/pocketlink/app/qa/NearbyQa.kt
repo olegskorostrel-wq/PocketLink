@@ -78,6 +78,25 @@ object NearbyQa {
             check(String(normalized.toByteArray())==normalized)
             check(NearbyProtocol.entries(JSONArray(listOf(e.copy(name="..").json()))).single().name=="file")
         }
+        test("truncation cannot turn an ordinary name into a dot-only wire name") {
+            for (raw in listOf("."+" ".repeat(200)+"a", ".."+" ".repeat(200)+"a")) {
+                val name = NearbyProtocol.fileName(raw)
+                check(name=="file")
+                val entry = NearbyProtocol.Entry("5".repeat(32), name, 42L, "4".repeat(64))
+                check(NearbyProtocol.entries(JSONArray(listOf(entry.json()))).single().name==name)
+            }
+        }
+        test("new file names reserve MediaStore staging bytes, legacy wire names stay unchanged") {
+            for (raw in listOf("я".repeat(118)+".bin", "📸".repeat(59)+".bin", "文".repeat(89)+".bin")) {
+                val old = NearbyProtocol.fileName(raw)
+                val name = NearbyProtocol.downloadName(raw)
+                check(old.toByteArray().size in 237..240 && old.endsWith(".bin"))
+                check(name.toByteArray().size in 221..224 && name.endsWith(".bin"))
+                check(name == NearbyProtocol.downloadName(old))
+                check(name == NearbyProtocol.fileName(name))
+                check(String(name.toByteArray()) == name)
+            }
+        }
         test("old names and offsets resume and cancelled verification keeps the partial") {
             val name="я".repeat(165)+".jpeg"
             val i=item(70000)
@@ -116,6 +135,49 @@ object NearbyQa {
                 } finally { inbox.discard(entry) }
             }
             if(context.packageName=="com.pocketlink.app.qa1220.remote.reconnectqa" && android.os.Build.MODEL.contains("sdk",true)) {
+                test("two truncated names survive the queue, Downloads collision and retry") {
+                    val folderName = "qa-fallback-" + UUID.randomUUID()
+                    val queue = UploadOutbox(context,folderName)
+                    val inbox = NearbyInbox(File(context.filesDir,"nearby-inbox"))
+                    val resolver = context.contentResolver
+                    try {
+                        val items = listOf(".", "..").mapIndexed { index, prefix ->
+                            val name = NearbyProtocol.downloadName(prefix+" ".repeat(200)+"a")
+                            check(name == "file")
+                            queue.enqueue(name,fingerprint) { ByteArray(971+index) { (it+index).toByte() }.inputStream() }
+                        }
+                        val loaded = UploadOutbox(context,folderName).load().associateBy { it.id }
+                        val pending = items.map { loaded.getValue(it.id) }
+                        check(pending.all { it.name=="file" })
+                        val entries = pending.map { NearbyProtocol.Entry(it.id,it.name,it.size,it.hash) }
+                        created.addAll(entries)
+                        fun deliver() {
+                            val receipts = mutableListOf<String>()
+                            pair { check(NearbyTransfer.transferSocket(it,pending,invite,g) { id -> receipts.add(id) }) }
+                            check(receipts == entries.map { it.id })
+                        }
+                        deliver()
+                        val uris = entries.map { requireNotNull(inbox.savedUri(it)) }
+                        check(uris.distinct().size == 2)
+                        deliver()
+                        check(entries.map { inbox.savedUri(it) } == uris)
+                        val names = entries.mapIndexed { index, e ->
+                            val uri = android.net.Uri.parse(uris[index])
+                            check(uri.scheme=="content" && uri.authority=="media")
+                            requireNotNull(resolver.openInputStream(uri)).use {
+                                check(NearbyProtocol.digest(it,e.size)==e.hash && it.read()==-1)
+                            }
+                            val column = android.provider.MediaStore.MediaColumns.DISPLAY_NAME
+                            requireNotNull(resolver.query(uri,arrayOf(column),null,null,null)).use {
+                                check(it.moveToFirst())
+                                it.getString(0)
+                            }
+                        }
+                        check(names.distinct().size==2 && names.all { it.startsWith("file") })
+                    } finally {
+                        queue.load().forEach { queue.remove(it.id) }
+                    }
+                }
                 test("pending MediaStore row can be cleared, published Download and receipt remain") {
                     val resolver=context.contentResolver
                     val base=android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI
@@ -201,6 +263,35 @@ object NearbyQa {
             test("corrupt partial restarts safely instead of appending") {
                 val i=item();val e=entry(i);val inbox=NearbyInbox(File(context.filesDir,"nearby-inbox"));inbox.prepare(e);inbox.part(e).writeBytes(ByteArray(65000){42})
                 pair{s->check(NearbyTransfer.transferSocket(s,listOf(i),invite,g){})};check(inbox.done(e))
+            }
+            test("old 240-byte partial publishes to Downloads and keeps the original receipt") {
+                val oldName = "я".repeat(118)+".bin"
+                val a = item(70000).copy(name=oldName)
+                val old = entry(a).copy(name=oldName)
+                created[created.lastIndex] = old
+                val inbox = NearbyInbox(File(context.filesDir,"nearby-inbox"))
+                check(inbox.prepare(old)==0L)
+                inbox.part(old).writeBytes(source.inputStream().use { it.readBytes().copyOf(65536) })
+                check(inbox.prepare(old)==65536L)
+                fun deliver() {
+                    var ack = 0
+                    pair { s -> check(NearbyTransfer.transferSocket(s,listOf(a),invite,g) { ack++ }) }
+                    check(ack==1 && inbox.done(old))
+                }
+                deliver()
+                val uri = android.net.Uri.parse(requireNotNull(inbox.savedUri(old)))
+                val resolver = context.contentResolver
+                val nameColumn = android.provider.MediaStore.MediaColumns.DISPLAY_NAME
+                requireNotNull(resolver.query(uri,arrayOf(nameColumn),null,null,null)).use {
+                    check(it.moveToFirst())
+                    val saved = it.getString(0)
+                    check(saved.startsWith("я".repeat(110)) && saved.endsWith(".bin"))
+                }
+                requireNotNull(resolver.openInputStream(uri)).use {
+                    check(NearbyProtocol.digest(it,old.size)==old.hash && it.read()==-1)
+                }
+                deliver()
+                check(inbox.savedUri(old)==uri.toString() && inbox.prepare(old)==old.size)
             }
             test("persistent outgoing queue remains bound to receiver identity") {
                 val queue=UploadOutbox(context,"nearby-qa-outbox");val stored=queue.enqueue("QA file.zip",fingerprint){ByteArrayInputStream(byteArrayOf(1,2,3))}

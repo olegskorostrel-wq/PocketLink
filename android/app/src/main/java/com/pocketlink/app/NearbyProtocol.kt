@@ -12,8 +12,15 @@ internal object NearbyProtocol {
     data class Entry(val id: String, val name: String, val size: Long, val hash: String, val legacyName: String? = null) {
         fun json() = JSONObject().put("id",id).put("name",name).put("size",size).put("hash",hash)
     }
-    /** Leave room for Android's duplicate suffix. Never cut a surrogate pair or a short extension. */
-    fun fileName(raw: String): String {
+    // Keep the 240-byte wire limit when validating existing transfer IDs and partials.
+    fun fileName(raw: String): String = boundedName(raw,240)
+
+    // MediaStore prepends ".pending-<epoch>-" (20 bytes) before publishing.
+    // Reserve room under 255 bytes for that prefix and duplicate/MIME suffixes.
+    fun downloadName(raw: String): String = boundedName(raw,224)
+
+    /** Never cut a surrogate pair or a short extension. */
+    private fun boundedName(raw: String, byteLimit: Int): String {
         val safe = raw.replace('/', '_').replace('\\', '_').filter {
             it >= ' ' && it != '\u007f' && it !in '\u202a'..'\u202e' && it !in '\u2066'..'\u2069'
         }.trim().takeUnless { it.isBlank() || it=="." || it==".." } ?: return "file"
@@ -28,12 +35,15 @@ internal object NearbyProtocol {
             val cp = base.codePointAt(position)
             val units = Character.charCount(cp)
             val length = when { cp < 128 -> 1; cp < 2048 -> 2; cp < 65536 -> 3; else -> 4 }
-            if (result.length+units+suffix.length>150 || bytes+length>240) break
+            if (result.length+units+suffix.length>150 || bytes+length>byteLimit) break
             result.appendCodePoint(if (cp in 0xd800..0xdfff) '_'.code else cp)
             bytes += length
             position += units
         }
-        return result.toString().trimEnd()+suffix
+        // Truncation can leave only dots and spaces even if the original name was valid.
+        // Keep the wire name safe and consistent when the receiver normalizes it again.
+        val normalized = result.toString().trimEnd()+suffix
+        return normalized.takeUnless { it.isBlank() || it=="." || it==".." } ?: "file"
     }
 
     fun entries(array: JSONArray): List<Entry> {

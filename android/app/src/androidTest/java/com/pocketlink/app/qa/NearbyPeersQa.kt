@@ -70,7 +70,7 @@ internal class NearbyPeersQa(private val runner: Instrumentation, private val op
         }
         val queue=UploadOutbox(context,"qa-peers-$ticket")
         val added=mutableListOf<UploadOutbox.Item>()
-        fun add(name:String,size:Int)=queue.enqueue("$prefix-$name",fp) {
+        fun add(name:String,size:Int)=queue.enqueue(NearbyProtocol.downloadName("$prefix-$name"),fp) {
             ByteArray(size){ (it*17+23).toByte() }.inputStream()
         }.also { added+=it }
         fun reload()=UploadOutbox(context,"qa-peers-$ticket").load()
@@ -81,7 +81,8 @@ internal class NearbyPeersQa(private val runner: Instrumentation, private val op
             }
             check(reload().single().id==declined.id)
             pass("a real refusal keeps the staged copy")
-            val media=add("архив 📷.bin",1024*1024+721)
+            val media=add("архив "+"📷".repeat(84)+".bin",1024*1024+721)
+            check(media.name.toByteArray().size in 221..224 && media.name.endsWith("📷.bin"))
             val group=listOf(media)+(2..9).map { add("документ-$it.txt",if(it==9)0 else it*33) }
             val entries=group.map { NearbyProtocol.Entry(it.id,it.name,it.size,it.hash) }
             connect { socket ->
@@ -100,9 +101,10 @@ internal class NearbyPeersQa(private val runner: Instrumentation, private val op
                 out.flush()
                 // Close before the EOF frame. No sender-side receipt is retained.
             }
-            pass("interrupted TLS stream at 65536 bytes")
+            pass("interrupted TLS stream at 65536 bytes with a ${media.name.toByteArray().size}-byte UTF-8 name")
             val back=reload().associateBy { it.id }
             val pending=group.map { back.getValue(it.id) }
+            check(pending.first().name==media.name)
             val receipts=mutableListOf<String>()
             connect { socket ->
                 check(NearbyTransfer.transferSocket(socket,pending,invite,generation) { id ->

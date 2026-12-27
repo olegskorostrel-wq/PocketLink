@@ -10,6 +10,7 @@ import java.security.MessageDigest
 /** Uses only APIs shared with 1.10.0; exclusively for a disposable Android QA user. */
 object UpgradeQa {
     fun run(runner:Instrumentation,options:Bundle){
+        check(android.os.Build.MODEL.contains("sdk",true) || android.os.Build.FINGERPRINT.contains("generic")) { "Emulator only" }
         val ctx=runner.targetContext;Prefs.init(ctx);val phase=options.getString("phase");require(phase in listOf("seed","verify"))
         val store=ctx.getSharedPreferences("upgrade-qa",Context.MODE_PRIVATE)
         fun snapshot()=JSONObject().put("id",Prefs.deviceId).put("theme",Prefs.themeAccent).put("name",Prefs.deviceName)
@@ -17,7 +18,8 @@ object UpgradeQa {
                 .put("keyHash",MessageDigest.getInstance("SHA-256").digest(pc.key.orEmpty().toByteArray()).joinToString(""){"%02x".format(it)})})).toString()
         try{
             if(phase=="seed"){
-                Prefs.autoConnect=false;Prefs.themeAccent="green";Prefs.deviceName="QA upgrade 23 → 24"
+                check(Prefs.pcs().isEmpty()) { "Requires an empty test profile" }
+                Prefs.autoConnect=false;Prefs.themeAccent="green";Prefs.deviceName="PocketLink upgrade QA"
                 Prefs.savePc(SavedPc("192.0.2.1","Synthetic upgrade fixture",android.util.Base64.encodeToString(ByteArray(32){it.toByte()},android.util.Base64.NO_WRAP),emptyList(),"0".repeat(64)))
                 Prefs.setRelay("wss://upgrade.example.invalid","a".repeat(32),"b".repeat(64),true,false)
                 store.edit().putString("legacyCipher",ctx.getSharedPreferences("pocketlink",Context.MODE_PRIVATE).getString("relay_token","")).commit()

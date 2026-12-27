@@ -264,7 +264,7 @@ internal object NearbyTransfer {
                     var name = uri.lastPathSegment ?: "file"
                     runCatching { context.contentResolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)
                         ?.use { if (it.moveToFirst()) name = it.getString(0) ?: name } }
-                    val item = outbox.enqueueChecked(NearbyProtocol.fileName(name),invite.fingerprint,{ live(g) && recipient === invite }) {
+                    val item = outbox.enqueueChecked(NearbyProtocol.downloadName(name),invite.fingerprint,{ live(g) && recipient === invite }) {
                         context.contentResolver.openInputStream(uri)
                     }
                     selected += item.id
@@ -511,7 +511,10 @@ internal object NearbyTransfer {
         }
         if(uri==null) {
             uri=resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,ContentValues().apply{
-                put(MediaStore.MediaColumns.DISPLAY_NAME,entry.name);put(MediaStore.MediaColumns.MIME_TYPE,"application/octet-stream")
+                // Old senders may still use all 240 bytes. Preserve their wire name
+                // in the receipt so a retry will match, and shorten only the local file.
+                put(MediaStore.MediaColumns.DISPLAY_NAME,NearbyProtocol.downloadName(entry.name))
+                put(MediaStore.MediaColumns.MIME_TYPE,"application/octet-stream")
                 put(MediaStore.MediaColumns.RELATIVE_PATH,"Download/PocketLink");put(MediaStore.MediaColumns.IS_PENDING,1)
             }) ?: error("Не удалось создать файл")
             inbox.mark(entry,"uri",uri.toString())

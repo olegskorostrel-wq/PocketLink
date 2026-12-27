@@ -252,7 +252,10 @@ class QaRunner : Instrumentation() {
         if(options.getString("downloadQueue")=="true"){DownloadQueueQa.run(this,options);return}
         if(options.getString("remoteInput")=="true"){RemoteInputQa.run(this);return}
         if(options.getString("remoteScreen")=="true"){RemoteScreenQa.run(this,options);return}
-        options.getString("upgradeFixture")?.let { PcIdentityQa.upgrade(this,it); return }
+        options.getString("upgradeFixture")?.let {
+            if (it=="true") UpgradeQa.run(this,options) else PcIdentityQa.upgrade(this,it)
+            return
+        }
         if(options.getString("wakeWifi")=="true"){WakeWifiQa.run(this,options.getString("seedWake")=="emptyEmulator");return}
         if(options.getString("pcIdentity")=="true"){PcIdentityQa.run(this);return}
         if(options.getString("microphoneUi")=="true"){MicrophoneUiQa.run(this,options);return}
@@ -282,7 +285,6 @@ class QaRunner : Instrumentation() {
         if(options.getString("apps")=="true"){AppListQa.run(this);return}
         if(options.getString("schedule")=="true"){ScheduleQa.run(this,options);return}
         if(options.getString("relay")=="true"){RelayQa.run(this);return}
-        if(options.getString("upgradeFixture")=="true"){UpgradeQa.run(this,options);return}
         if(options.getString("setup")=="true"){SetupQa.run(this,options);return}
         if(options.getString("automation")=="true"){AutomationQa.run(this,options);return}
         if(options.getString("ux")=="true"){UxQa.run(this,options);return}
